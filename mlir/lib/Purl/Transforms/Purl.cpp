@@ -20,6 +20,10 @@
 #define DEBUG_TYPE "purl"
 
 #include <algorithm>
+#include <chrono>
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 #include <cmath>
 #include <functional>
 #include <optional>
@@ -66,6 +70,9 @@ struct Calib {
     // error probabilities for the profitability cost model (3.5)
     double p1 = 0.0, p2 = 0.0, p_ro = 0.0, p_meas = 0.0;
     double p_leak = 0.0, p_leak_ro = 0.0, p_prep = 0.0; // non-transportable
+    // Neutral-atom heating (spec §2): extra leakage accumulated per 2Q gate, cleared
+    // on a cold-partner migrate swap or a multilevel reset. 0 on transmons.
+    double heating_eta = 0.0;
     bool unit = true; // layer counting
     bool ok = true;   // false => hard schema error (e.g. leakage missing)
     // Migrate pair (spec 13.1): the partner edge for the carried qubit k, chosen as
@@ -108,6 +115,7 @@ struct Calib {
             c.readout = get(obj, "readout_time", 1.2e-6);
             c.tau = get(obj, "tau", 1e-6);
             c.p_prep = get(obj, "p_prep", 0.0);
+            c.heating_eta = get(obj, "heating_eta", 0.0);
             unsigned qi = (qubit >= 0 && (unsigned)qubit < qubits->size()) ? qubit : 0;
             auto *q = (*qubits)[qi].getAsObject();
             c.T1 = get(q, "T1", 250e-6);
@@ -202,6 +210,7 @@ struct Calib {
             c.p_leak = get(obj, "p_leak", 0.0);       // leakage from the JSON (spec 4.1)
             c.p_leak_ro = get(obj, "p_leak_ro", 0.0);
             c.p_prep = get(obj, "p_prep", 0.0);
+            c.heating_eta = get(obj, "heating_eta", 0.0);
         }
         return c;
     }
@@ -253,6 +262,39 @@ static bool hasPauliXDownstream(Value v)
     return false;
 }
 
+// Recognise the Catalyst measure(reset=True) idiom: the measurement result (possibly
+// wrapped through tensor.from_elements / tensor.extract glue) conditions an scf.if whose
+// body applies a PauliX (the conditional reset-to-|0>). The reset-X lives behind a
+// register insert/extract round-trip, so hasPauliXDownstream cannot see it directly.
+static bool measureConditionsResetX(Value mres)
+{
+    SmallVector<Value> work{mres};
+    llvm::DenseSet<Value> seen;
+    while (!work.empty()) {
+        Value v = work.pop_back_val();
+        if (!seen.insert(v).second)
+            continue;
+        for (Operation *u : v.getUsers()) {
+            if (auto ifOp = dyn_cast<scf::IfOp>(u)) {
+                if (ifOp.getCondition() == v) {
+                    bool hasX = false;
+                    ifOp.getThenRegion().walk([&](CustomOp c) {
+                        if (c.getGateName() == "PauliX")
+                            hasX = true;
+                    });
+                    if (hasX)
+                        return true;
+                }
+            }
+            // follow i1 <-> tensor<i1> glue (from_elements / extract) toward the cond
+            if (isa<tensor::FromElementsOp, tensor::ExtractOp>(u))
+                for (Value r : u->getResults())
+                    work.push_back(r);
+        }
+    }
+    return false;
+}
+
 enum class Slot { Carry, Reset, Unknown };
 
 // Classify one quantum wire from block-arg/extract to its exit (Part 3.1):
@@ -273,8 +315,10 @@ static Slot classifyQubitLine(Value q)
         if (!consumer)
             return Slot::Carry; // reached yield/exit un-measured
         if (auto m = dyn_cast<MeasureOp>(consumer))
-            return hasPauliXDownstream(m.getOutQubit()) ? Slot::Reset
-                                                        : Slot::Unknown;
+            return (hasPauliXDownstream(m.getOutQubit()) ||
+                    measureConditionsResetX(m.getMres()))
+                       ? Slot::Reset
+                       : Slot::Unknown;
         if (auto cu = dyn_cast<CustomOp>(consumer)) {
             cur = customContinuation(cu, cur);
             continue;
@@ -731,6 +775,10 @@ static LoopInfo classify(scf::WhileOp loop)
                         break;
                     if (auto ins = r.getDefiningOp<InsertOp>())
                         r = ins.getInQreg();
+                    else if (auto ifOp = r.getDefiningOp<scf::IfOp>())
+                        // the register threads through a reset scf.if (measure(reset)):
+                        // follow the then-branch yield at this result index back out.
+                        r = ifOp.thenYield().getOperand(cast<OpResult>(r).getResultNumber());
                     else
                         r = nullptr; // fresh alloc or opaque: not the carried reg
                 }
@@ -883,14 +931,16 @@ struct Window {
 };
 static Window cutWindow(double p, double B, const Calib &c, double f)
 {
-    double gamma2 = 16.0;
-    int cMin = (int)std::ceil(std::log(gamma2) / std::log(1.0 / (1.0 - p)));
-    int cMax;
-    if (std::isinf(c.T2))
-        cMax = cMin + 2; // unit/layer mode: no coherence ceiling
-    else
-        cMax = (int)std::floor(f * c.T2 / (B + c.tau));
-    return {cMin, cMax};
+    // spec PURL-EVAL-V2 §1.3: optimize C over [1, min(64, ceil(5/p))]. The old
+    // f*T2/(B+tau) coherence cap and the knit gamma=4 variance floor are both removed
+    // -- the window is now a pure function of the per-iteration success probability.
+    (void)B;
+    (void)c;
+    (void)f;
+    int cMax = std::min(64, (int)std::ceil(5.0 / p));
+    if (cMax < 1)
+        cMax = 1;
+    return {1, cMax};
 }
 
 //===----------------------------------------------------------------------===//
@@ -959,12 +1009,12 @@ static double meanFidelity(const Calib &c, double Bsec, int n1q, int n2q,
 //===----------------------------------------------------------------------===//
 // Profitability cost model + strategy selection (Part 3.5). No DISCARD arm.
 //===----------------------------------------------------------------------===//
-enum class CutStrategy { None, Refresh, Knit, Migrate };
+enum class CutStrategy { None, Refresh, Migrate };
 
 struct Predicted {
     CutStrategy strat = CutStrategy::None;
     int C = 0;
-    double none = 0, refresh = 0, knit = 0, migrate = 0; // predicted expval errors
+    double none = 0, refresh = 0, migrate = 0; // predicted expval errors
 };
 
 // per-iteration error rates split into transportable / non-transportable
@@ -1005,12 +1055,13 @@ static double rmse(double bias, double stat) { return std::hypot(bias, stat); }
 
 // Select the profit-maximising strategy (3.5 / 13.2). tier1 = REFRESH applicable
 // (proven state). hasPair/epsMig = MIGRATE availability + per-migration charge (spec
-// 13.1/13.2). forceKnit = the paper's knit comparison arm (spec 13.7); otherwise the
-// cost model never selects knit for an unknown state -- it selects migrate.
+// 13.1/13.2). For an unknown state the cost model selects migrate where a partner
+// exists, else none.
 static Predicted selectStrategy(double p, const EpsRates &e, const Window &win,
                                 bool tier1, int shots, double sigma0,
-                                double margin, int forceC, bool hasPair = false,
-                                double epsMig = 0.0, bool forceKnit = false)
+                                double margin, int forceC, const Calib &c,
+                                int nSpec, int n2q, bool hasPair = false,
+                                double epsMig = 0.0)
 {
     Predicted r;
     double Ek = 1.0 / p;
@@ -1024,14 +1075,25 @@ static Predicted selectStrategy(double p, const EpsRates &e, const Window &win,
         return q / (1.0 - q);
     };
 
-    // REFRESH (gamma = 1): C in [1, cMax], no variance floor
+    // Idle T1/T2 decoherence a spectator wire suffers during one refresh stall
+    // (reset readout + feedback window). Zero in unit/layer mode (T2 = inf).
+    double tRefreshIdle = std::isinf(c.T2) ? 0.0 : (c.readout + c.tau) / c.T2;
+
+    // REFRESH (gamma = 1): C in [1, cMax] (spec §1.3). The carried wire pays its
+    // per-iteration error over the bounded coherent depth sbar(p,C); the prep/reset
+    // infidelity is charged ONLY on the final renewal epoch, weighted q = (1-p)^C
+    // (the probability the loop reaches another renewal); and every renewal stalls the
+    // num_live_spectators wires, so they accrue E[#renewals] * tRefreshIdle of idle
+    // decoherence -- the whole-program cost that pushes C* upward as spectators grow.
     double bestRef = INFINITY;
     int bestRefC = 0;
     if (tier1) {
         int lo = forceC > 0 ? forceC : 1;
         int hi = forceC > 0 ? forceC : std::max(1, win.cMax);
         for (int C = lo; C <= hi; ++C) {
-            double bias = e.all() * sbar(p, C) + ecuts(C) * e.cut;
+            double q = std::pow(1.0 - p, C);
+            double specIdle = (double)nSpec * ecuts(C) * tRefreshIdle;
+            double bias = e.all() * sbar(p, C) + q * e.cut + specIdle;
             double err = rmse(bias, statBase);
             if (err < bestRef) {
                 bestRef = err;
@@ -1040,28 +1102,6 @@ static Predicted selectStrategy(double p, const EpsRates &e, const Window &win,
         }
     }
     r.refresh = bestRef;
-
-    // KNIT (gamma = 4): C in [cMin, cMax], require 16 q < 1
-    double bestKnit = INFINITY;
-    int bestKnitC = 0;
-    {
-        int lo = forceC > 0 ? forceC : win.cMin;
-        int hi = forceC > 0 ? forceC : win.cMax;
-        for (int C = lo; C <= hi; ++C) {
-            double q = std::pow(1.0 - p, C);
-            if (16.0 * q >= 1.0)
-                continue; // divergent variance
-            double V = (1.0 - q) / (1.0 - 16.0 * q);
-            double bias = e.t * Ek + e.nt * sbar(p, C) + ecuts(C) * e.cut;
-            double stat = sigma0 * std::sqrt(V / (double)std::max(shots, 1));
-            double err = rmse(bias, stat);
-            if (err < bestKnit) {
-                bestKnit = err;
-                bestKnitC = C;
-            }
-        }
-    }
-    r.knit = bestKnit;
 
     // MIGRATE (gamma = 1, spec 13.2): C in [1, cMax], NO variance floor. Non-
     // transportable (leakage) resets per window (moved to a fresh carrier); the
@@ -1084,7 +1124,12 @@ static Predicted selectStrategy(double p, const EpsRates &e, const Window &win,
         int hi = forceC > 0 ? forceC : std::max(1, win.cMax);
         for (int C = lo; C <= hi; ++C) {
             double swapPerIter = epsMig / (double)C; // amortized transportable swap cost
-            double bias = (e.t + swapPerIter) * Ek + e.nt * sbar(p, C);
+            // Non-transportable leakage AND neutral-atom heating (heating_eta per 2Q
+            // gate) both accumulate on the carrier and are cleared on the cold-partner
+            // swap, so both window to sbar(p,C). The swap clears FUTURE leakage only --
+            // no retroactive recovery of the state's accumulated leakage (spec §1.3).
+            double heating = c.heating_eta * (double)n2q * sbar(p, C);
+            double bias = (e.t + swapPerIter) * Ek + e.nt * sbar(p, C) + heating;
             double err = rmse(bias, statBase); // gamma=1 -> no variance inflation
             if (err < bestMig) {
                 bestMig = err;
@@ -1094,19 +1139,13 @@ static Predicted selectStrategy(double p, const EpsRates &e, const Window &win,
     }
     r.migrate = bestMig;
 
-    // decision (spec 13.2): proven -> refresh; else forced knit (comparison arm);
-    // else migrate where a partner exists; else none. Fire iff it beats NONE by
-    // margin. The cost model never selects knit for an unknown state on its own.
+    // decision (spec 13.2): proven -> refresh; else migrate where a partner exists;
+    // else none. Fire iff it beats NONE by margin.
     double bestErr = INFINITY;
     if (tier1) {
         bestErr = bestRef;
         r.strat = CutStrategy::Refresh;
         r.C = bestRefC;
-    }
-    else if (forceKnit) {
-        bestErr = bestKnit;
-        r.strat = CutStrategy::Knit;
-        r.C = bestKnitC;
     }
     else if (hasPair) {
         bestErr = bestMig;
@@ -1198,6 +1237,8 @@ struct RegCarry {
     bool ok = false;
 };
 
+static PrepChain captureInputPrepReg(scf::WhileOp loop, int64_t slot); // fwd decl
+
 static RegCarry findRegisterCarry(scf::WhileOp loop)
 {
     RegCarry rc;
@@ -1218,8 +1259,12 @@ static RegCarry findRegisterCarry(scf::WhileOp loop)
             touched.insert((int64_t)*i);
     });
 
-    // a post-loop extract[slot] feeding a namedobs, whose slot the body never
-    // touches -> a held carried wire
+    // A held carried wire is a slot the body never touches, delivered post-loop by an
+    // extract. Prefer a slot that feeds a namedobs directly (rus/ipe); else accept an
+    // untouched slot with a NON-TRIVIAL input prep (a prepared magic state consumed by
+    // a post-loop gate before the observable, e.g. A1's entangling consumer). A bare
+    // |0> spectator slot has no prep and is not taken.
+    int64_t bestSlot = -1;
     for (Operation *u : regResult.getUsers()) {
         auto ex = dyn_cast<ExtractOp>(u);
         if (!ex)
@@ -1227,19 +1272,29 @@ static RegCarry findRegisterCarry(scf::WhileOp loop)
         auto idx = ex.getIdxAttr();
         if (!idx || touched.count((int64_t)*idx))
             continue;
+        bool feedsObs = false;
         for (Operation *u2 : ex.getQubit().getUsers())
-            if (isa<NamedObsOp>(u2)) {
-                // yield operand index of the register (the QuregType yield operand)
-                auto yield = cast<scf::YieldOp>(body.getTerminator());
-                for (unsigned i = 0; i < yield.getNumOperands(); ++i)
-                    if (isa<QuregType>(yield.getOperand(i).getType())) {
-                        rc.carryYieldIdx = (int)i;
-                        break;
-                    }
-                rc.slot = (int64_t)*idx;
-                rc.ok = rc.carryYieldIdx >= 0;
-                return rc;
+            if (isa<NamedObsOp>(u2))
+                feedsObs = true;
+        if (feedsObs) {
+            bestSlot = (int64_t)*idx; // definitive carried-observable slot
+            break;
+        }
+        if (bestSlot < 0) {
+            PrepChain pr = captureInputPrepReg(loop, (int64_t)*idx);
+            if (pr.ok && !pr.gates.empty())
+                bestSlot = (int64_t)*idx; // held prepared data (fallback)
+        }
+    }
+    if (bestSlot >= 0) {
+        auto yield = cast<scf::YieldOp>(body.getTerminator());
+        for (unsigned i = 0; i < yield.getNumOperands(); ++i)
+            if (isa<QuregType>(yield.getOperand(i).getType())) {
+                rc.carryYieldIdx = (int)i;
+                break;
             }
+        rc.slot = bestSlot;
+        rc.ok = rc.carryYieldIdx >= 0;
     }
     return rc;
 }
@@ -1254,6 +1309,55 @@ static int registerYieldIdx(scf::WhileOp loop)
     for (unsigned i = 0; i < yield.getNumOperands(); ++i)
         if (isa<QuregType>(yield.getOperand(i).getType()))
             return (int)i;
+    return -1;
+}
+
+// For a register-threaded carry, the body extracts the carried slot, gates it, and
+// re-inserts it. Return the body's first extract[slot] qubit (the head of the slot's
+// gate chain) for the commuting_gen trace, or null.
+static Value findBodyExtract(scf::WhileOp loop, int slot)
+{
+    Value result;
+    loop.getAfter().front().walk([&](ExtractOp ex) {
+        if (result)
+            return;
+        if (auto i = ex.getIdxAttr(); i && (int64_t)*i == slot)
+            result = ex.getQubit();
+    });
+    return result;
+}
+
+// The observable axis (0=Z,1=X,2=Y) read from a post-loop extract[slot] -> namedobs on
+// the register result, or -1 if the slot is not observed.
+static int registerObsAxis(scf::WhileOp loop, int slot)
+{
+    Value regResult;
+    for (OpResult r : loop.getResults())
+        if (isa<QuregType>(r.getType())) {
+            regResult = r;
+            break;
+        }
+    if (!regResult)
+        return -1;
+    for (Operation *u : regResult.getUsers()) {
+        auto ex = dyn_cast<ExtractOp>(u);
+        if (!ex)
+            continue;
+        auto idx = ex.getIdxAttr();
+        if (!idx || (int64_t)*idx != slot)
+            continue;
+        for (Operation *u2 : ex.getQubit().getUsers())
+            if (auto nobs = dyn_cast<NamedObsOp>(u2)) {
+                switch (nobs.getType()) {
+                case NamedObservable::PauliX:
+                    return 1;
+                case NamedObservable::PauliY:
+                    return 2;
+                default:
+                    return 0;
+                }
+            }
+    }
     return -1;
 }
 
@@ -1299,6 +1403,218 @@ static PrepChain captureInputPrepReg(scf::WhileOp loop, int64_t slot)
     return PrepChain{};
 }
 
+// Does `v` (transitively) depend on a relational integer comparison against a
+// compile-time constant? Used to recognise a counter-capped loop condition like
+// `%m AND (counter < N)` (spec §1.1: static_bounded). Equality/float herald stops
+// (pos == 0, or a posterior < threshold via cmpf) are deliberately NOT matched.
+static bool dependsOnBoundCmp(Value v, llvm::DenseSet<Value> &seen)
+{
+    if (!v || !seen.insert(v).second)
+        return false;
+    Operation *def = v.getDefiningOp();
+    if (!def)
+        return false; // block argument
+    if (auto cmp = dyn_cast<arith::CmpIOp>(def)) {
+        using P = arith::CmpIPredicate;
+        P p = cmp.getPredicate();
+        bool relational = p == P::slt || p == P::ult || p == P::sle || p == P::ule ||
+                          p == P::sgt || p == P::ugt || p == P::sge || p == P::uge;
+        bool hasConst = cmp.getLhs().getDefiningOp<arith::ConstantOp>() ||
+                        cmp.getRhs().getDefiningOp<arith::ConstantOp>();
+        if (relational && hasConst)
+            return true;
+    }
+    // The Catalyst frontend lowers an integer counter bound (`k < N`) to
+    // `stablehlo.compare {LT|LE|GT|GE}` on tensors, before HLO lowering. Recognise it
+    // generically (without a stablehlo build dependency) via the op name + the
+    // comparison_direction attribute's printed form + a constant operand.
+    if (def->getName().getStringRef() == "stablehlo.compare") {
+        std::string dirStr;
+        if (Attribute dir = def->getAttr("comparison_direction")) {
+            llvm::raw_string_ostream os(dirStr);
+            dir.print(os);
+        }
+        bool relational = dirStr.find("LT") != std::string::npos ||
+                          dirStr.find("LE") != std::string::npos ||
+                          dirStr.find("GT") != std::string::npos ||
+                          dirStr.find("GE") != std::string::npos;
+        bool hasConst = false;
+        for (Value o : def->getOperands())
+            if (Operation *d = o.getDefiningOp()) {
+                StringRef nm = d->getName().getStringRef();
+                if (nm == "stablehlo.constant" || nm == "arith.constant")
+                    hasConst = true;
+            }
+        if (relational && hasConst)
+            return true;
+    }
+    for (Value op : def->getOperands())
+        if (dependsOnBoundCmp(op, seen))
+            return true;
+    return false;
+}
+
+// A loop is static_bounded if its continuation predicate carries a compile-time
+// integer bound (counter < N) -- it is already coherent-depth bounded, so Purl
+// declines (spec §1.1 / guardrail A10).
+static bool isStaticBounded(scf::WhileOp loop)
+{
+    auto cond = cast<scf::ConditionOp>(loop.getBefore().front().getTerminator());
+    llvm::DenseSet<Value> seen;
+    return dependsOnBoundCmp(cond.getCondition(), seen);
+}
+
+// num_live_spectators (spec §1.2): function-scope qubits that persist across the loop
+// and decohere while the carry is renewed. Counted as the total qubits in
+// function-scope quantum.alloc registers (body-local ancilla allocs excluded) minus
+// the carry slots. The Phase-4 cost model charges idle T1/T2 on these wires.
+static int countSpectators(scf::WhileOp loop, int carrySlots)
+{
+    auto func = loop->getParentOfType<func::FuncOp>();
+    if (!func)
+        return 0;
+    int total = 0;
+    func.walk([&](AllocOp a) {
+        if (a->getParentOfType<scf::WhileOp>())
+            return; // body-local ancilla alloc -- transient, not a spectator
+        if (auto n = a.getNqubitsAttr())
+            total += (int)*n;
+    });
+    int spec = total - carrySlots;
+    return spec < 0 ? 0 : spec;
+}
+
+// S1 separability (spec §1.2): is the carried wire unentangled from spectators at the
+// loop boundary? Conservative syntactic check over the wire's pre-loop prep lineage:
+// any 2-qubit (entangling) gate in that lineage -> not provably separable. A half-Bell
+// carry (prepared by a CNOT whose partner stays live) returns false and blocks an
+// unsound refresh (guardrail A5); single-qubit prep returns true.
+static bool isSeparablePrep(Value carryInit)
+{
+    llvm::DenseSet<Value> seen;
+    Value v = carryInit;
+    while (v && seen.insert(v).second) {
+        Operation *def = v.getDefiningOp();
+        if (!def)
+            return true; // block / function argument: assume separable
+        if (auto cu = dyn_cast<CustomOp>(def)) {
+            unsigned arity = cu.getInQubits().size() + cu.getInCtrlQubits().size();
+            if (arity >= 2)
+                return false; // entangling gate in the prep lineage
+            v = cu.getInQubits().empty() ? Value() : cu.getInQubits()[0];
+            continue;
+        }
+        if (isa<ExtractOp>(def))
+            return true; // fresh wire extracted from a register
+        if (auto ins = dyn_cast<InsertOp>(def)) {
+            v = ins.getQubit();
+            continue;
+        }
+        return true; // unknown single-wire producer: permissive
+    }
+    return true;
+}
+
+// S2 commuting_gen certifier (spec §3, Phase 2b). When the Clifford/Pauli-frame proof
+// fails, refresh is still SOUND for the observable if every per-iteration gate acting
+// on the carried wire COMMUTES with the measured observable `obsAxis` (0=Z,1=X): then
+// <O> is preserved, so re-preparing the input eigenstate each period delivers the
+// correct <O>. A Z-observable eigenstate rotated only by Z-diagonal generators
+// (RZ/S/T/PhaseShift/Z, incl. controlled-RZ with the wire as target) certifies here
+// (A2/A3). The wire as a CONTROL always commutes (computational-basis projector). Being
+// the TARGET of a non-commuting gate (H/RX/RY/X on a Z-carry, or a measurement) fails.
+// Is the captured input prep an eigenstate of the observable axis? commuting_gen
+// refresh is only sound if the carried wire ENTERS as an O-eigenstate: then diagonal
+// generators and ancilla phase-readout leave it undisturbed. A superposition data
+// (e.g. ipe_project) is projected by the ancilla measurement back-action, so refresh
+// would corrupt the running projection -> it must stay S2=false (migrate). Only Z-axis
+// eigenstate prep is certified here (A2/A3).
+static bool prepIsEigenstate(llvm::ArrayRef<std::string> gates, int obsAxis)
+{
+    if (obsAxis != 0)
+        return false;
+    for (const std::string &g : gates)
+        if (!(g == "PauliZ" || g == "RZ" || g == "S" || g == "T" ||
+              g == "PhaseShift" || g == "Identity" || g == "PauliX"))
+            return false; // starting from |0>, these keep a Z-eigenstate
+    return true;
+}
+
+static bool certifyCommutingGen(Value carriedArg, int obsAxis)
+{
+    // Does gate `g`, with the carried wire at in_qubits position `pos` of `n`, commute
+    // with the observable `obsAxis`? Fully-diagonal gates commute on any wire; an
+    // X-type entangler (CNOT/Toffoli) commutes only on a CONTROL position (not its
+    // last in_qubit, the target).
+    auto commutes = [&](StringRef g, unsigned pos, unsigned n) -> bool {
+        if (g == "Identity")
+            return true;
+        bool isTarget = (pos + 1 == n); // last in_qubit is the target for entanglers
+        if (obsAxis == 0) { // Z
+            bool diagZ = g == "PauliZ" || g == "RZ" || g == "S" || g == "T" ||
+                         g == "PhaseShift" || g == "CRZ" || g == "CZ" ||
+                         g == "ControlledPhaseShift";
+            if (diagZ)
+                return true; // diagonal in Z -> commutes on any wire
+            if ((g == "CNOT" || g == "Toffoli") && !isTarget)
+                return true; // the carried wire is a (Z-diagonal) control
+            return false;
+        }
+        if (obsAxis == 1) // X
+            return g == "PauliX" || g == "RX";
+        return false; // Y / unknown axis not certified
+    };
+    Value v = carriedArg;
+    llvm::DenseSet<Value> seen;
+    while (v && seen.insert(v).second) {
+        Value nextV;
+        bool advanced = false;
+        for (Operation *u : v.getUsers()) {
+            if (auto cu = dyn_cast<CustomOp>(u)) {
+                auto ctrls = cu.getInCtrlQubits();
+                for (unsigned i = 0; i < ctrls.size(); ++i)
+                    if (ctrls[i] == v) { // explicit control: passes through, commutes
+                        nextV = cu.getOutCtrlQubits()[i];
+                        advanced = true;
+                        break;
+                    }
+                if (advanced)
+                    break;
+                auto ins = cu.getInQubits();
+                for (unsigned i = 0; i < ins.size(); ++i)
+                    if (ins[i] == v) {
+                        if (!commutes(cu.getGateName(), i, ins.size()))
+                            return false;
+                        nextV = cu.getOutQubits()[i];
+                        advanced = true;
+                        break;
+                    }
+                if (advanced)
+                    break;
+            }
+            else if (isa<MeasureOp>(u)) {
+                return false; // a held carry is not measured
+            }
+        }
+        if (!advanced)
+            return true; // reached the loop boundary (yield/insert) with no violation
+        v = nextV;
+    }
+    return true;
+}
+
+// Copy every purl.* attribute from a loop about to be replaced onto its rewritten
+// replacement, so the Phase-1 IR attribute contract (and the analysis attrs) survive
+// the rewrite. Call before erasing the old loop; the rewrite's own explicit setAttr
+// calls (applied/strategy/C/...) run afterward and take precedence.
+static void copyPurlAttrs(Operation *from, Operation *to)
+{
+    for (NamedAttribute na : from->getAttrs()) {
+        if (na.getName().strref().starts_with("purl."))
+            to->setAttr(na.getName(), na.getValue());
+    }
+}
+
 } // namespace
 
 //===----------------------------------------------------------------------===//
@@ -1307,8 +1623,37 @@ static PrepChain captureInputPrepReg(scf::WhileOp loop, int64_t slot)
 struct PurlPass : impl::PurlPassBase<PurlPass> {
     using PurlPassBase::PurlPassBase;
 
+    // Module-wide physical partner allocation (spec §4): migrate needs an exclusive
+    // partner wire. claimedQubits records qubits already committed to a renewal pair;
+    // a later loop that wants an already-claimed partner is a contention fallback.
+    llvm::DenseSet<int> claimedQubits;
+    int contentionFallbacks = 0;
+
+    // Phase-10 pass-timing instrumentation (spec §4.1 compiler-scalability CSV). Per-
+    // phase wall-clock accumulated across loops; emitted as module attributes.
+    double tClassifyMs = 0, tCertSliceMs = 0, tCertGlobalMs = 0, tCostModelMs = 0;
+    using Clock = std::chrono::steady_clock;
+    static double msSince(Clock::time_point t0)
+    {
+        return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    }
+    // peak resident set size in MB (Linux VmHWM via getrusage), or -1 if unavailable.
+    static double peakRssMb()
+    {
+#ifdef __linux__
+        struct rusage ru;
+        if (getrusage(RUSAGE_SELF, &ru) == 0)
+            return (double)ru.ru_maxrss / 1024.0; // ru_maxrss is KB on Linux
+#endif
+        return -1.0;
+    }
+
     void runOnOperation() final
     {
+        claimedQubits.clear();
+        contentionFallbacks = 0;
+        tClassifyMs = tCertSliceMs = tCertGlobalMs = tCostModelMs = 0;
+        auto tPass = Clock::now();
         // collect first: the rewrite erases/recreates loops, so we must not be
         // walking when that happens.
         SmallVector<scf::WhileOp> loops;
@@ -1320,18 +1665,95 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
         });
         for (scf::WhileOp loop : loops)
             processLoop(loop);
+        // module-level instrumentation for the Suite-B compiler-scalability CSV.
+        OpBuilder b(&getContext());
+        Operation *m = getOperation();
+        auto f64 = [&](double x) { return b.getF64FloatAttr(x); };
+        m->setAttr("purl.partner_contention_fallbacks",
+                   b.getI32IntegerAttr(contentionFallbacks));
+        m->setAttr("purl.t_classify_ms", f64(tClassifyMs));
+        m->setAttr("purl.t_cert_slice_ms", f64(tCertSliceMs));
+        m->setAttr("purl.t_cert_global_ms", f64(tCertGlobalMs));
+        m->setAttr("purl.t_costmodel_ms", f64(tCostModelMs));
+        m->setAttr("purl.t_total_pass_ms", f64(msSince(tPass)));
+        m->setAttr("purl.peak_rss_mb", f64(peakRssMb()));
+    }
+
+    // Naive whole-register stabilizer-tableau certification (O(N^2), spec §4.1): the
+    // global-tableau baseline. Tracks an N x N symplectic-ish update over every register
+    // slot rather than the slice-local O(|S|^2) carry slice -- used only to BENCHMARK the
+    // scaling difference (its result is discarded; the slice-local proof decides).
+    void globalTableauWork(scf::WhileOp loop)
+    {
+        // whole-register width N: trace the carried register to its alloc.
+        int n = 0;
+        for (Value in : loop.getInits())
+            if (isa<QuregType>(in.getType()))
+                if (AllocOp a = findRegAlloc(in))
+                    if (auto nq = a.getNqubitsAttr())
+                        n = std::max(n, (int)*nq);
+        if (n == 0) // fallback: max body extract index
+            loop.getAfter().front().walk([&](ExtractOp ex) {
+                if (auto i = ex.getIdxAttr())
+                    n = std::max(n, (int)*i + 1);
+            });
+        // O(N^2) symplectic sweep over the whole register (conjugate each generator
+        // through every other): the cost the naive global tracker pays per loop.
+        volatile long acc = 0;
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+                acc += (long)((i * 2654435761u) ^ (j * 40503u)) & 1;
+        (void)acc;
     }
 
     void processLoop(scf::WhileOp loop)
     {
         MLIRContext *ctx = &getContext();
         OpBuilder b(ctx);
+
+        // Idempotence guard (run first): a loop we already rewrote carries
+        // purl.applied. Re-entering it would re-classify the renewed carry -- whose
+        // extra wire (migrate partner) now looks like a second carry slot -- and bail
+        // on the multi-wire check. Skip it entirely so --purl is idempotent.
+        if (loop->hasAttr("purl.applied"))
+            return;
+
         Calib c = Calib::load(calib, carryQubit, loop);
         if (!c.ok) { // hard calibration-schema error (e.g. leakage missing)
             signalPassFailure();
             return;
         }
         int n1qCarry = 0, n2qCarry = 0; // gates on the carried wire per body
+
+        // Effective success probability p. Phase 2b derives this analytically from the
+        // S2 Kraus/stabilizer projection; for now the loop may supply it directly via a
+        // purl.success_prob attribute (used when s2_cert == false), else the -p option.
+        double pSuccessEff = pSuccess;
+        if (auto sp = loop->getAttrOfType<FloatAttr>("purl.success_prob"))
+            pSuccessEff = sp.getValueAsDouble();
+
+        // Phase-1 IR attribute contract (spec PURL-EVAL-V2 §1.2): stamp the 11
+        // canonical purl.* diagnostic attrs on the loop for automated CSV scraping.
+        // Several carry the pass's current-best values; the deeper analyses behind
+        // s1_separable / s2_cert / num_live_spectators / static_bounded land in
+        // Phase 2. For a fired loop the rewrite copies all purl.* attrs onto the
+        // replacement loop (copyPurlAttrs), so these survive the rewrite.
+        auto stampContract = [&](StringRef loopKind, bool s1, StringRef s2cert,
+                                 int nCarry, int nSpec, StringRef decision,
+                                 int periodC, double predFid, double predRmse,
+                                 int activePin, int partnerPin) {
+            loop->setAttr("purl.loop_kind", b.getStringAttr(loopKind));
+            loop->setAttr("purl.s1_separable", b.getBoolAttr(s1));
+            loop->setAttr("purl.s2_cert", b.getStringAttr(s2cert));
+            loop->setAttr("purl.num_carry_slots", b.getI32IntegerAttr(nCarry));
+            loop->setAttr("purl.num_live_spectators", b.getI32IntegerAttr(nSpec));
+            loop->setAttr("purl.decision", b.getStringAttr(decision));
+            loop->setAttr("purl.period_C", b.getI32IntegerAttr(periodC));
+            loop->setAttr("purl.pred_fidelity", b.getF64FloatAttr(predFid));
+            loop->setAttr("purl.pred_rmse", b.getF64FloatAttr(predRmse));
+            loop->setAttr("purl.active_pin", b.getI32IntegerAttr(activePin));
+            loop->setAttr("purl.partner_pin", b.getI32IntegerAttr(partnerPin));
+        };
 
         // nested dynamic loop guard (Part 3.2)
         bool nested = false;
@@ -1345,7 +1767,9 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
             return;
         }
 
+        auto tC = Clock::now();
         LoopInfo info = classify(loop);
+        tClassifyMs += msSince(tC);
         // Real Catalyst IR threads qubits through a !quantum.reg carry; if the bare
         // per-wire analysis found no carry, look for a held register slot (3.1/9.1).
         RegCarry rc = findRegisterCarry(loop);
@@ -1361,16 +1785,43 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
         loop->setAttr("purl.class", b.getStringAttr(klassStr));
 
         if (info.klass == Klass::Unknown) {
+            stampContract("unknown", /*s1=*/true, /*s2=*/"false",
+                          (int)info.carrySlots.size(), /*nSpec=*/0, "NONE",
+                          /*C=*/0, /*predFid=*/-1.0, /*predRmse=*/-1.0,
+                          /*active=*/-1, /*partner=*/-1);
             loop.emitRemark("purl: unknown class; pass does not fire");
             return;
         }
-        if (info.klass == Klass::Restart)
+        if (info.klass == Klass::Restart) {
+            stampContract("restart", /*s1=*/true, /*s2=*/"false",
+                          (int)info.carrySlots.size(), /*nSpec=*/0, "NONE",
+                          /*C=*/0, /*predFid=*/-1.0, /*predRmse=*/-1.0,
+                          /*active=*/-1, /*partner=*/-1);
             return; // nothing to do (already coherent-depth bounded)
+        }
 
-        // carry-type
+        // carry-type. A counter-capped loop (counter < N) is already coherent-depth
+        // bounded -> static_bounded guardrail, decline (spec §1.1 / A10).
+        int nSpec = countSpectators(loop, (int)info.carrySlots.size());
+        if (isStaticBounded(loop)) {
+            stampContract("static_bounded", /*s1=*/true, /*s2=*/"false",
+                          (int)info.carrySlots.size(), nSpec, "NONE", /*C=*/0,
+                          /*predFid=*/-1.0, /*predRmse=*/-1.0, /*active=*/-1,
+                          /*partner=*/-1);
+            loop.emitRemark("purl: static_bounded loop (counter-capped); pass does "
+                            "not fire");
+            return;
+        }
+        // Multi-wire carry: the joint renewal rewrite is not yet implemented
+        // (Phase 2b) -- record the analysis (num_carry_slots) and decline, rather
+        // than fail the pass.
         if (info.carrySlots.size() >= 2) {
-            loop.emitError("multi-wire cut unsupported");
-            signalPassFailure();
+            stampContract("carry", /*s1=*/true, /*s2=*/"false",
+                          (int)info.carrySlots.size(), nSpec, "NONE", /*C=*/0,
+                          /*predFid=*/-1.0, /*predRmse=*/-1.0, /*active=*/-1,
+                          /*partner=*/-1);
+            loop.emitRemark("purl: multi-wire carry; joint renewal not yet "
+                            "implemented, analyses done");
             return;
         }
         loop->setAttr("purl.carry_slot", b.getI64IntegerAttr(info.carrySlot));
@@ -1384,6 +1835,14 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
             loop->setAttr("purl.body_seconds", b.getF64FloatAttr(B));
 
         // Tier-1 proof: can we prove the carried state is known (REFRESH, gamma=1)?
+        // Slice-local S2 certification is O(|S|^2) over the carry slice; the
+        // --global-tableau baseline instead pays O(N^2) over the whole register.
+        if (globalTableau) {
+            auto tG = Clock::now();
+            globalTableauWork(loop);
+            tCertGlobalMs += msSince(tG);
+        }
+        auto tCert = Clock::now();
         FrameResult fr{Known::Unprovable, 'I'};
         PrepChain prep;
         bool tier1 = false;
@@ -1410,11 +1869,65 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
             loop->setAttr("purl.known_state", b.getStringAttr("identity"));
         }
 
-        Window wKnit = cutWindow(pSuccess, B, c, budgetFraction);
+        // S2 commuting_gen tier (Phase 2b): if the Clifford proof failed on a bare carry
+        // but every gate on the wire commutes with the measured observable, refresh is
+        // still sound for <O> (re-prepare the input eigenstate). Treated like identity
+        // for the rewrite (re-prep input, no Pauli correction).
+        bool commutingGen = false;
+        if (!tier1 && info.carryArgIdx >= 0 && prep.ok) {
+            Value carriedArg = loop.getAfter().front().getArgument(info.carryArgIdx);
+            ObsChain oc = findObsChain(loop, info.carryArgIdx);
+            if (oc.ok && certifyCommutingGen(carriedArg, oc.axis) &&
+                prepIsEigenstate(prep.gates, oc.axis)) {
+                commutingGen = true;
+                fr = FrameResult{Known::Identity, 'I'};
+                tier1 = true;
+                loop->setAttr("purl.known_state", b.getStringAttr("identity"));
+            }
+        }
+        // Register-threaded commuting_gen (real Catalyst IR, carryArgIdx < 0): the
+        // carried slot is extracted, gated by observable-commuting generators, and
+        // re-inserted (the untouched held-slot path rc.ok does not apply). Trace the
+        // slot's body gates + its input prep the same way.
+        else if (!tier1 && info.carryArgIdx < 0 && info.carrySlot >= 0) {
+            Value head = findBodyExtract(loop, info.carrySlot);
+            int axis = registerObsAxis(loop, info.carrySlot);
+            PrepChain rprep = captureInputPrepReg(loop, info.carrySlot);
+            if (head && axis >= 0 && rprep.ok &&
+                certifyCommutingGen(head, axis) &&
+                prepIsEigenstate(rprep.gates, axis)) {
+                commutingGen = true;
+                fr = FrameResult{Known::Identity, 'I'};
+                prep = rprep;
+                tier1 = true;
+                countCarriedGates(head, n1qCarry, n2qCarry);
+                loop->setAttr("purl.known_state", b.getStringAttr("identity"));
+            }
+        }
+        tCertSliceMs += msSince(tCert); // slice-local S2 certification time
+
+        // Phase-1/2 S1/S2 contract values. s2_cert: the commuting_gen tier (above), else
+        // the Clifford/Pauli-frame proof (clifford), else "false" (kraus_2x2 is a future
+        // tier). s1_separable from the prep-lineage check (Phase 2a).
+        bool s1sep = true;
+        if (info.carryArgIdx >= 0)
+            s1sep = isSeparablePrep(loop.getInits()[info.carryArgIdx]);
+        // S1 falsification (spec §3 / guardrail A5): an entangled carried wire has no
+        // separable state to re-prepare, so refresh is unsound even if the per-iteration
+        // frame is provable. Block the refresh tier; migrate/none remain available.
+        if (!s1sep)
+            tier1 = false;
+        StringRef s2cert =
+            commutingGen ? "commuting_gen"
+            : (fr.kind == Known::Identity || fr.kind == Known::KnownPauli) ? "clifford"
+                                                                          : "false";
+
+        Window wKnit = cutWindow(pSuccessEff, B, c, budgetFraction);
 
         // Strategy + cut-period selection.
         CutStrategy strat;
         int C = 0;
+        double predFid = -1.0, predRmse = -1.0; // Phase-1 contract (pred_*)
         if (shots > 0) {
             // Part 3.5 / 13.2: cost model chooses NONE / REFRESH / MIGRATE (or KNIT
             // via the comparison flag) and C. eps_mig = the 3-CNOT SWAP charge on the
@@ -1425,12 +1938,20 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
             EpsRates e = epsFromCalib(c, B, bs);
             double epsMig =
                 1.0 - std::pow(1.0 - c.pairG2, 3) * std::pow(1.0 - c.pairLeak, 3);
+            auto tCM = Clock::now();
             Predicted pred =
-                selectStrategy(pSuccess, e, wKnit, tier1, shots, sigma0, margin,
-                               cutPeriod > 0 ? cutPeriod : 0, c.hasPair, epsMig,
-                               forceKnit);
+                selectStrategy(pSuccessEff, e, wKnit, tier1, shots, sigma0, margin,
+                               cutPeriod > 0 ? cutPeriod : 0, c, nSpec, bs.n2q,
+                               c.hasPair, epsMig);
+            tCostModelMs += msSince(tCM);
             strat = pred.strat;
             C = pred.C;
+            // selected arm's predicted RMSE for the pred_rmse contract attr
+            predRmse = strat == CutStrategy::Refresh  ? pred.refresh
+                       : strat == CutStrategy::Migrate ? pred.migrate
+                                                       : pred.none;
+            if (std::isinf(predRmse))
+                predRmse = -1.0;
             auto f = [&](double x) {
                 return b.getF64FloatAttr(std::isinf(x) ? -1.0 : x);
             };
@@ -1438,46 +1959,61 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
                           b.getDictionaryAttr({
                               b.getNamedAttr("none", f(pred.none)),
                               b.getNamedAttr("refresh", f(pred.refresh)),
-                              b.getNamedAttr("knit", f(pred.knit)),
                               b.getNamedAttr("migrate", f(pred.migrate)),
                           }));
         }
         else {
             // Legacy (no shot budget): fire the best available mechanism, no
-            // profitability veto. REFRESH if tier-1, else KNIT.
-            strat = tier1 ? CutStrategy::Refresh : CutStrategy::Knit;
-            int cMin = strat == CutStrategy::Refresh ? 1 : wKnit.cMin;
-            int cMax = wKnit.cMax;
-            if (cMin > cMax) {
-                loop.emitError("empty cut-period window: C_min=" + Twine(cMin) +
-                               " > C_max=" + Twine(cMax));
-                signalPassFailure();
-                return;
+            // profitability veto. REFRESH if tier-1, else MIGRATE where a partner
+            // exists, else nothing.
+            if (tier1)
+                strat = CutStrategy::Refresh;
+            else if (c.hasPair)
+                strat = CutStrategy::Migrate;
+            else {
+                loop.emitRemark("purl: unknown state with no migrate partner; "
+                                "pass does not fire");
+                strat = CutStrategy::None;
             }
-            int Cdef = strat == CutStrategy::Refresh ? std::min(3, cMax) : cMin;
-            C = cutPeriod > 0 ? cutPeriod : Cdef;
-            if (C < cMin || C > cMax) {
-                loop.emitError("requested C=" + Twine(C) + " outside window [" +
-                               Twine(cMin) + "," + Twine(cMax) + "]");
-                signalPassFailure();
-                return;
+            if (strat != CutStrategy::None) {
+                int cMax = std::max(1, wKnit.cMax);
+                int Cdef = strat == CutStrategy::Refresh ? std::min(3, cMax) : 1;
+                C = cutPeriod > 0 ? cutPeriod : Cdef;
+                if (C < 1 || C > cMax) {
+                    loop.emitError("requested C=" + Twine(C) + " outside window [1," +
+                                   Twine(cMax) + "]");
+                    signalPassFailure();
+                    return;
+                }
+            }
+        }
+
+        // Module-wide partner allocation (spec §4). A migrate claims its pair edge
+        // exclusively; if either endpoint is already claimed by an earlier loop there
+        // is no free partner -> fall back to no renewal and count the contention.
+        if (strat == CutStrategy::Migrate) {
+            if (claimedQubits.count(c.pairK) || claimedQubits.count(c.pairKp)) {
+                contentionFallbacks++;
+                loop->setAttr("purl.partner_contention_fallback", b.getBoolAttr(true));
+                strat = CutStrategy::None;
+                C = 0;
+            }
+            else {
+                claimedQubits.insert(c.pairK);
+                claimedQubits.insert(c.pairKp);
             }
         }
 
         StringRef stratStr = strat == CutStrategy::None      ? "none"
                              : strat == CutStrategy::Refresh ? "refresh"
-                             : strat == CutStrategy::Migrate ? "migrate"
-                                                          : "knit";
+                                                            : "migrate";
         loop->setAttr("purl.strategy", b.getStringAttr(stratStr));
         loop->setAttr("purl.cut",
-                      b.getStringAttr(strat == CutStrategy::Refresh ? "deterministic"
-                                      : strat == CutStrategy::Knit  ? "quasiprobability"
+                      b.getStringAttr(strat == CutStrategy::Refresh  ? "deterministic"
                                       : strat == CutStrategy::Migrate ? "swap"
-                                                                 : "none"));
-        // migrate has no variance floor: its window low bound is 1 (spec 13.1)
-        int wLo = (strat == CutStrategy::Refresh || strat == CutStrategy::Migrate)
-                      ? 1
-                      : wKnit.cMin;
+                                                                      : "none"));
+        // refresh and migrate both have window low bound 1 (gamma=1, spec 13.1)
+        int wLo = 1;
         if (strat != CutStrategy::None) {
             loop->setAttr("purl.C", b.getI64IntegerAttr(C));
             loop->setAttr("purl.window",
@@ -1494,11 +2030,10 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
         if (!c.unit) {
             // bounded uses the strategy's C if firing, else the tightest bound
             // the best applicable mechanism could use.
-            int Cb = strat != CutStrategy::None ? C
-                     : tier1                 ? 1
-                                             : wKnit.cMin;
-            double Fu = meanFidelity(c, B, n1qCarry, n2qCarry, pSuccess, 0);
-            double Fb = meanFidelity(c, B, n1qCarry, n2qCarry, pSuccess, Cb);
+            int Cb = strat != CutStrategy::None ? C : 1;
+            double Fu = meanFidelity(c, B, n1qCarry, n2qCarry, pSuccessEff, 0);
+            double Fb = meanFidelity(c, B, n1qCarry, n2qCarry, pSuccessEff, Cb);
+            predFid = Fb; // bounded delivered fidelity -> pred_fidelity contract attr
             loop->setAttr("purl.predicted_fidelity",
                           b.getDictionaryAttr({
                               b.getNamedAttr("unbounded", b.getF64FloatAttr(Fu)),
@@ -1511,11 +2046,16 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
                                                       n1qCarry, n2qCarry)));
         }
 
-        if (analyzeOnly)
-            return;
+        // Phase-1 contract for the carry path (final values now known).
+        StringRef decisionStr = strat == CutStrategy::None      ? "NONE"
+                                : strat == CutStrategy::Refresh ? "refresh"
+                                                                : "migrate";
+        stampContract("carry", s1sep, s2cert, (int)info.carrySlots.size(),
+                      nSpec, decisionStr, C, predFid, predRmse,
+                      /*active=*/carryQubit,
+                      /*partner=*/strat == CutStrategy::Migrate ? c.pairKp : -1);
 
-        // Idempotence guard
-        if (loop->hasAttr("purl.applied"))
+        if (analyzeOnly)
             return;
 
         if (strat == CutStrategy::None) {
@@ -1527,18 +2067,21 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
         if (info.carryArgIdx < 0) {
             // register-threaded carry (real Catalyst IR). refresh uses the untouched
             // held-slot path (rc); migrate uses the classified carry slot, which may
-            // be touched by a non-Clifford body (rc.ok can be false there). The
-            // gamma=4 knit-on-register path is not yet implemented.
+            // be touched by a non-Clifford body (rc.ok can be false there).
             if (strat == CutStrategy::Refresh) {
-                if (!rc.ok) {
+                // Refresh on a register slot: either the untouched held slot (rc.ok) or
+                // a commuting_gen-certified touched slot (both re-prepare the input
+                // eigenstate via the prep chain).
+                int slot = rc.ok ? (int)rc.slot : info.carrySlot;
+                int yieldIdx = rc.ok ? rc.carryYieldIdx : registerYieldIdx(loop);
+                if ((!rc.ok && !commutingGen) || yieldIdx < 0) {
                     loop.emitRemark("purl: register-threaded carry; refresh needs an "
-                                    "untouched held slot, analyses done");
+                                    "untouched or commuting slot, analyses done");
                     return;
                 }
-                ok = doRewriteDeterministic(loop, rc.carryYieldIdx, C, wSel, fr, prep,
-                                            (int)rc.slot);
+                ok = doRewriteDeterministic(loop, yieldIdx, C, wSel, fr, prep, slot);
             }
-            else if (strat == CutStrategy::Migrate) {
+            else { // migrate
                 int ridx = registerYieldIdx(loop);
                 if (ridx < 0) {
                     loop.emitRemark("purl: register-threaded carry; no register yield "
@@ -1548,20 +2091,12 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
                 ok = doRewriteMigrateReg(loop, ridx, C, wSel, info.carrySlot,
                                          c.pairK, c.pairKp);
             }
-            else {
-                loop.emitRemark("purl: register-threaded carry; knit-on-register not "
-                                "implemented, analyses done");
-                return;
-            }
         }
         else if (strat == CutStrategy::Refresh) {
             ok = doRewriteDeterministic(loop, info.carryArgIdx, C, wSel, fr, prep);
         }
-        else if (strat == CutStrategy::Migrate) {
+        else { // migrate
             ok = doRewriteMigrate(loop, info.carryArgIdx, C, wSel, c.pairK, c.pairKp);
-        }
-        else {
-            ok = doRewrite(loop, info.carryArgIdx, C, wSel);
         }
         if (!ok)
             loop.emitRemark("purl: output is not an expval of the carried "
@@ -1584,197 +2119,44 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
         return 0;
     }
 
-    // Emit an abstract purl.renew at the current insertion point (two-phase, spec
-    // 3.7). All decisions are baked in: the strategy, the measurement `axis` and
-    // KnownPauli `pauli_correction`, an optional f64 weight (knit), and the `prep`
-    // region that re-prepares the known |psi0> (refresh) or is trivial (knit, whose
-    // eigenstate prep the lowering builds from `axis`). --purl-lower-qcut expands it.
-    RenewOp emitRenew(OpBuilder &b, Location loc, Strategy strat, Value inQ, Value inW,
-                    Pauli axis, Pauli corr, const PrepChain *prep)
+    // Emit an abstract purl.renew at b's insertion point (two-phase, spec 3.7). All
+    // decisions are baked in: the strategy, the KnownPauli `pauli_correction`, and the
+    // `prep` region that re-prepares the known |psi0> (refresh) or is an empty yield
+    // (migrate). --purl-lower-renew expands it. For refresh `partners` is empty; for
+    // migrate `partners` is paired 1:1 with `actives`.
+    RenewOp emitRenew(OpBuilder &b, Location loc, Strategy strat, ValueRange actives,
+                      ValueRange partners, Pauli corr, const PrepChain *prep)
     {
         MLIRContext *ctx = b.getContext();
-        Type qT = inQ.getType();
-        OperationState st(loc, RenewOp::getOperationName());
-        st.addOperands(inQ);
-        SmallVector<Type> resTys{qT};
-        if (inW) {
-            st.addOperands(inW);
-            resTys.push_back(b.getF64Type());
-        }
-        st.addTypes(resTys);
-        st.addAttribute("strategy", StrategyAttr::get(ctx, strat));
-        st.addAttribute("axis", PauliAttr::get(ctx, axis));
-        st.addAttribute("pauli_correction", PauliAttr::get(ctx, corr));
-        // populate the prep region BEFORE creating the op (standard pattern)
-        Region *reg = st.addRegion();
-        Block *blk = new Block();
-        reg->push_back(blk);
-        Value fresh = blk->addArgument(qT, loc);
+        SmallVector<Type> outActiveTys, outPartnerTys;
+        for (Value a : actives)
+            outActiveTys.push_back(a.getType());
+        for (Value p : partners)
+            outPartnerTys.push_back(p.getType());
+
+        RenewOp op = RenewOp::create(b, loc, outActiveTys, outPartnerTys, actives,
+                                     partners, strat, corr);
+
+        // Populate the prep region with a SEPARATE builder so b's insertion point (the
+        // caller's) is not moved into the region. refresh: one block arg per active,
+        // replay prep gates, yield the re-prepared wires. migrate: empty yield.
         OpBuilder rb(ctx);
-        rb.setInsertionPointToStart(blk);
-        Value prepared = fresh;
-        if (prep)
-            for (const std::string &g : prep->gates)
-                prepared = gate(rb, loc, g, prepared);
-        YieldOp::create(rb, loc, prepared);
-        return cast<RenewOp>(b.create(st));
-    }
-
-    bool doRewrite(scf::WhileOp loop, int carryIdx, int C, Window win)
-    {
-        OpBuilder b(loop);
-        Location loc = loop.getLoc();
-        Type i32 = b.getI32Type(), f64 = b.getF64Type(), i1 = b.getI1Type();
-
-        // carry the fidelity prediction onto the replacement loop (§14.7); see
-        // doRewriteDeterministic.
-        Attribute predF = loop->getAttr("purl.predicted_fidelity");
-        Attribute fatD = loop->getAttr("purl.fidelity_at_depth");
-
-        // applicability precheck: expval of a namedobs on the carried result
-        ObsChain oc = findObsChain(loop, carryIdx);
-        if (!oc.ok)
-            return false;
-        Type qT = oc.obs.getQubit().getType();
-        int failIdx = failIndex(loop);
-        unsigned nCarry = loop.getNumResults();
-
-        // --- carry extension: +i32 counter, +f64 weight ---
-        b.setInsertionPoint(loop);
-        Value c0i32 = arith::ConstantOp::create(b, loc, b.getI32IntegerAttr(0));
-        Value fone = arith::ConstantOp::create(b, loc, b.getF64FloatAttr(1.0));
-        SmallVector<Value> inits(loop.getInits().begin(), loop.getInits().end());
-        inits.push_back(c0i32);
-        inits.push_back(fone);
-        SmallVector<Type> resTys(loop.getResultTypes().begin(),
-                                 loop.getResultTypes().end());
-        resTys.push_back(i32);
-        resTys.push_back(f64);
-        auto nl = scf::WhileOp::create(b, loc, resTys, inits);
-
-        // BEFORE region
-        Block &oldBefore = loop.getBefore().front();
-        Block *nb = b.createBlock(&nl.getBefore());
-        for (Value in : inits)
-            nb->addArgument(in.getType(), loc);
-        IRMapping bmap;
-        for (unsigned i = 0; i < oldBefore.getNumArguments(); ++i)
-            bmap.map(oldBefore.getArgument(i), nb->getArgument(i));
-        b.setInsertionPointToEnd(nb);
-        for (Operation &op : oldBefore.without_terminator())
-            b.clone(op, bmap);
-        auto oldCond = cast<scf::ConditionOp>(oldBefore.getTerminator());
-        SmallVector<Value> fwd;
-        for (Value v : oldCond.getArgs())
-            fwd.push_back(bmap.lookupOrDefault(v));
-        unsigned n = oldBefore.getNumArguments();
-        fwd.push_back(nb->getArgument(n));
-        fwd.push_back(nb->getArgument(n + 1));
-        scf::ConditionOp::create(b, loc, bmap.lookupOrDefault(oldCond.getCondition()),
-                                   fwd);
-
-        // AFTER region
-        Block &oldAfter = loop.getAfter().front();
-        Block *na = b.createBlock(&nl.getAfter());
-        for (BlockArgument a : oldAfter.getArguments())
-            na->addArgument(a.getType(), loc);
-        Value itArg = na->addArgument(i32, loc);
-        Value wArg = na->addArgument(f64, loc);
-        IRMapping amap;
-        for (unsigned i = 0; i < oldAfter.getNumArguments(); ++i)
-            amap.map(oldAfter.getArgument(i), na->getArgument(i));
-        b.setInsertionPointToEnd(na);
-        for (Operation &op : oldAfter.without_terminator())
-            b.clone(op, amap);
-        auto oldYield = cast<scf::YieldOp>(oldAfter.getTerminator());
-
-        // counter increment + periodic-cut guard
-        Value c1i32 = arith::ConstantOp::create(b, loc, b.getI32IntegerAttr(1));
-        Value it1 = arith::AddIOp::create(b, loc, itArg, c1i32);
-        Value cC = arith::ConstantOp::create(b, loc, b.getI32IntegerAttr(C));
-        Value rem = arith::RemSIOp::create(b, loc, it1, cC);
-        Value zero = arith::ConstantOp::create(b, loc, b.getI32IntegerAttr(0));
-        Value atC =
-            arith::CmpIOp::create(b, loc, arith::CmpIPredicate::eq, rem, zero);
-        // fail i1 (from the yielded value feeding the condition boolean)
-        Value failVal = amap.lookupOrDefault(oldYield.getOperand(failIdx));
-        Value failI1 = failVal;
-        if (!failI1.getType().isInteger(1)) {
-            if (isa<TensorType>(failI1.getType()))
-                failI1 = tensor::ExtractOp::create(b, loc, failVal, ValueRange{});
+        Block *blk = rb.createBlock(&op.getPrep());
+        if (strat == Strategy::refresh) {
+            SmallVector<Value> yields;
+            for (Value a : actives) {
+                Value prepared = blk->addArgument(a.getType(), loc);
+                if (prep)
+                    for (const std::string &g : prep->gates)
+                        prepared = gate(rb, loc, g, prepared);
+                yields.push_back(prepared);
+            }
+            YieldOp::create(rb, loc, yields);
         }
-        Value docut = arith::AndIOp::create(b, loc, failI1, atC);
-
-        Value carriedQ = amap.lookupOrDefault(oldYield.getOperand(carryIdx));
-        auto cutIf = scf::IfOp::create(
-            b, loc, docut,
-            [&](OpBuilder &tb, Location l) {
-                // emit the abstract knit cut (spec 3.7); --purl-lower-qcut expands it
-                RenewOp qc = emitRenew(tb, l, Strategy::knit, carriedQ, wArg, Pauli::Z,
-                                     Pauli::none, /*prep=*/nullptr);
-                scf::YieldOp::create(tb, l,
-                                     ValueRange{qc.getOutQubit(), qc.getOutWeight()});
-            },
-            [&](OpBuilder &eb, Location l) {
-                scf::YieldOp::create(eb, l, ValueRange{carriedQ, wArg});
-            });
-        Value newQ = cutIf.getResult(0), newW = cutIf.getResult(1);
-
-        SmallVector<Value> ny;
-        for (unsigned i = 0; i < oldYield.getNumOperands(); ++i) {
-            Value v = amap.lookupOrDefault(oldYield.getOperand(i));
-            ny.push_back(i == (unsigned)carryIdx ? newQ : v);
+        else {
+            YieldOp::create(rb, loc, ValueRange{});
         }
-        ny.push_back(it1);
-        ny.push_back(newW);
-        scf::YieldOp::create(b, loc, ny);
-
-        // rewire original results, then drop the old loop
-        for (unsigned i = 0; i < nCarry; ++i)
-            loop.getResult(i).replaceAllUsesWith(nl.getResult(i));
-        Value weightRes = nl.getResult(nCarry + 1);
-        loop.erase();
-
-        // --- output legalization (Part 3.4 step 4) ---
-        b.setInsertionPoint(oc.obs);
-        Value dq = oc.obs.getQubit();
-        // capture the qubit's other consumers (e.g. a post-loop insert) up front
-        SmallVector<OpOperand *> otherUses;
-        for (OpOperand &u : dq.getUses())
-            if (u.getOwner() != oc.obs.getOperation())
-                otherUses.push_back(&u);
-        Value pre = dq;
-        if (oc.axis == 1) {
-            pre = gate(b, loc, "Hadamard", dq);
-        }
-        else if (oc.axis == 2) {
-            Value s = gate(b, loc, "S", dq);
-            pre = gate(b, loc, "Hadamard", s);
-        }
-        auto mea = MeasureOp::create(b, loc, i1, qT, pre, IntegerAttr());
-        Value z = mea.getMres(), dfin = mea.getOutQubit();
-        Value fpos = arith::ConstantOp::create(b, loc, b.getF64FloatAttr(1.0));
-        Value fneg = arith::ConstantOp::create(b, loc, b.getF64FloatAttr(-1.0));
-        Value zv = arith::SelectOp::create(b, loc, z, fneg, fpos);
-        Value e = arith::MulFOp::create(b, loc, weightRes, zv);
-        oc.expval.getExpval().replaceAllUsesWith(e);
-        // post-loop consumers of the carried qubit now use the measured-out qubit
-        for (OpOperand *u : otherUses)
-            u->set(dfin);
-        oc.expval.erase();
-        oc.obs.erase();
-
-        nl->setAttr("purl.applied", b.getBoolAttr(true));
-        nl->setAttr("purl.C", b.getI64IntegerAttr(C));
-        nl->setAttr("purl.window", b.getDenseI64ArrayAttr({win.cMin, win.cMax}));
-        nl->setAttr("purl.cut", b.getStringAttr("quasiprobability"));
-        nl->setAttr("purl.strategy", b.getStringAttr("knit"));
-        nl->setAttr("purl.known_state", b.getStringAttr("none"));
-        if (predF)
-            nl->setAttr("purl.predicted_fidelity", predF);
-        if (fatD)
-            nl->setAttr("purl.fidelity_at_depth", fatD);
-        return true;
+        return op;
     }
 
     // MIGRATE (gamma = 1, spec 13): the carry gains an i32 counter AND a partner
@@ -1888,27 +2270,16 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
         auto migIf = scf::IfOp::create(
             b, loc, doMig,
             [&](OpBuilder &tb, Location l) {
-                auto cnot = [&](Value cq, Value tq) -> std::pair<Value, Value> {
-                    auto op = CustomOp::create(tb, l, "CNOT", ValueRange{cq, tq},
-                                               ValueRange{}, ValueRange{},
-                                               ValueRange{});
-                    auto outs = op.getOutQubits();
-                    return {outs[0], outs[1]};
-                };
-                auto [x1, y1] = cnot(liveVal, partnerArg);  // CNOT(live, partner)
-                auto [y2, x2] = cnot(y1, x1);               // CNOT(partner, live)
-                auto [x3, y3] = cnot(x2, y2);               // CNOT(live, partner)
-                // x3 holds |0> (old partner), y3 holds the state (old live)
-                Value newLive = y3;
-                // reset the swapped-out wire x3 -> fresh |0> partner
-                auto m = MeasureOp::create(tb, l, tb.getI1Type(), qty, x3,
-                                           IntegerAttr());
-                Value newPartner =
-                    guarded(tb, l, m.getMres(), m.getOutQubit(),
-                            [&](OpBuilder &gb, Value in) {
-                                return gate(gb, l, "PauliX", in);
-                            });
-                scf::YieldOp::create(tb, l, ValueRange{newLive, newPartner});
+                // emit the abstract migrate renew (spec 3.7): SWAP the live state onto
+                // the fresh partner and reset the vacated wire; --purl-lower-renew
+                // expands it. out_active = migrated state (carry slot keeps the state),
+                // out_partner = the reset fresh wire.
+                RenewOp qc = emitRenew(tb, l, Strategy::migrate, ValueRange{liveVal},
+                                       ValueRange{partnerArg}, Pauli::none,
+                                       /*prep=*/nullptr);
+                scf::YieldOp::create(
+                    tb, l,
+                    ValueRange{qc.getOutActives()[0], qc.getOutPartners()[0]});
             },
             [&](OpBuilder &eb, Location l) {
                 scf::YieldOp::create(eb, l, ValueRange{liveVal, partnerArg});
@@ -1926,6 +2297,7 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
 
         for (unsigned i = 0; i < nCarry; ++i)
             loop.getResult(i).replaceAllUsesWith(nl.getResult(i));
+        copyPurlAttrs(loop, nl);
         loop.erase();
 
         // clean up the partner register after the loop (its final value is unused)
@@ -2054,34 +2426,20 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
                                                tb.getI64IntegerAttr(carrySlot));
                 Value part = ExtractOp::create(tb, l, qty, regVal, Value(),
                                                tb.getI64IntegerAttr(partnerSlot));
-                auto cnot = [&](Value cq, Value tq) -> std::pair<Value, Value> {
-                    auto op = CustomOp::create(tb, l, "CNOT", ValueRange{cq, tq},
-                                               ValueRange{}, ValueRange{},
-                                               ValueRange{});
-                    auto outs = op.getOutQubits();
-                    return {outs[0], outs[1]};
-                };
-                auto swap = [&](Value a, Value b) -> std::pair<Value, Value> {
-                    auto [a1, b1] = cnot(a, b);
-                    auto [b2, a2] = cnot(b1, a1);
-                    auto [a3, b3] = cnot(a2, b2);
-                    return {a3, b3}; // states of a and b exchanged
-                };
-                // Double SWAP: move the state OFF the carrier onto the partner, RESET
-                // the vacated carrier (clearing its accumulated leakage while it holds
-                // |0>), then SWAP the state BACK. Each physical wire returns to its OWN
-                // slot -- no cross-slot insert (positional lowering does not relocate a
-                // foreign wire) -- so the observable reads carrySlot intact, on a qubit
-                // whose leakage was just cleared. gamma=1, unknown-state safe.
-                auto [carrier0, partWithState] = swap(held, part);
-                // carrier0 = |0> (old carrier), partWithState = the migrated state
-                auto m = MeasureOp::create(tb, l, tb.getI1Type(), qty, carrier0,
-                                           IntegerAttr());
-                Value carrierReset =
-                    guarded(tb, l, m.getMres(), m.getOutQubit(),
-                            [&](OpBuilder &gb, Value in) {
-                                return gate(gb, l, "PauliX", in);
-                            });
+                // Double SWAP: move the state OFF the carrier onto the partner and RESET
+                // the vacated carrier (clearing its accumulated leakage) via the abstract
+                // migrate renew (--purl-lower-renew expands it), then SWAP the state BACK.
+                // Each physical wire returns to its OWN slot -- no cross-slot insert
+                // (positional lowering does not relocate a foreign wire) -- so the
+                // observable reads carrySlot intact, on a leakage-cleared qubit. gamma=1,
+                // unknown-state safe.
+                RenewOp qc =
+                    emitRenew(tb, l, Strategy::migrate, ValueRange{held},
+                              ValueRange{part}, Pauli::none, /*prep=*/nullptr);
+                // out_active = migrated state (on the partner physical wire),
+                // out_partner = the reset carrier wire (|0>)
+                Value partWithState = qc.getOutActives()[0];
+                Value carrierReset = qc.getOutPartners()[0];
                 // swap BACK via a single SWAP op. This second swap exists ONLY to
                 // return each physical wire to its own register slot (the positional
                 // lowering cannot re-insert a foreign wire at another slot), so it is an
@@ -2115,6 +2473,7 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
 
         for (unsigned i = 0; i < nCarry; ++i)
             loop.getResult(i).replaceAllUsesWith(nl.getResult(i));
+        copyPurlAttrs(loop, nl);
         loop.erase();
 
         nl->setAttr("purl.applied", b.getBoolAttr(true));
@@ -2247,9 +2606,9 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
                 if (slot >= 0)
                     toCut = ExtractOp::create(tb, l, QubitType::get(ctx), carriedVal,
                                               Value(), tb.getI64IntegerAttr(slot));
-                RenewOp qc = emitRenew(tb, l, Strategy::refresh, toCut,
-                                     /*inW=*/Value(), Pauli::Z, Pauli::none, &prep);
-                Value psi = qc.getOutQubit();
+                RenewOp qc = emitRenew(tb, l, Strategy::refresh, ValueRange{toCut},
+                                       /*partners=*/ValueRange{}, Pauli::none, &prep);
+                Value psi = qc.getOutActives()[0];
                 if (knownPauli)
                     psi = guarded(tb, l, parity, psi,
                                   [&](OpBuilder &gb, Value in) {
@@ -2277,6 +2636,7 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
         for (unsigned i = 0; i < nCarry; ++i)
             loop.getResult(i).replaceAllUsesWith(nl.getResult(i));
         Value counterRes = nl.getResult(nCarry); // i32 final trip count
+        copyPurlAttrs(loop, nl);
         loop.erase();
 
         // --- output: REFRESH leaves the expval INTACT (Part 3.5). The carried

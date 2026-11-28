@@ -1,29 +1,32 @@
-// RUN: quantum-opt --purl="calib=unit p=0.625 C=4" --purl-lower-qcut %s | FileCheck %s
+// RUN: quantum-opt --purl="calib=%S/migrate_calib.json p=0.45 carry-qubit=0" %s | FileCheck %s
 //
-// Full rewrite (Part 3.4) of the canonical carry-type RUS program (bare-qubit
-// carry, expval output -- the writeup Section 2 input; its output matches
-// rus_marked_suspend.mlir up to SSA names). Fires with C=4 for p=5/8.
+// Full rewrite (Part 3.4 / spec 13) of the canonical carry-type RUS program (bare-
+// qubit carry, expval output -- the writeup Section 2 input). The entangling X-basis
+// herald on the carried wire leaves the state unprovable, so on a coupling-map
+// calibration the cost model selects MIGRATE: a partner qubit threaded through the
+// carry and an abstract purl.renew (migrate) in the periodic cut guard. gamma=1: no
+// weight, expval intact.
 
-// the external sampling hook is declared at module scope
-// CHECK: func.func private @purl_sample_term() -> (i64, i1)
-// the extended 4-element carry (i1 fail, !quantum.bit, i32 counter, f64 weight)
-// CHECK: scf.while ({{.*}}) : (i1, !quantum.bit, i32, f64) -> (i1, !quantum.bit, i32, f64)
+// a fresh partner qubit is allocated before the loop
+// CHECK: quantum.alloc
+// CHECK: quantum.alloc
+// the extended carry: +i32 counter +partner qubit (no f64 weight)
+// CHECK: scf.while ({{.*}}) : (i1, !quantum.bit, i32, !quantum.bit) -> (i1, !quantum.bit, i32, !quantum.bit)
 // counter + periodic-cut guard
 // CHECK: arith.addi
 // CHECK: arith.remsi
 // CHECK: arith.cmpi eq
-// CHECK: arith.andi
-// the guarded inline cut: sample, basis change, measure, reset/prep, weight
+// the guarded abstract migrate renew (one active + one partner, no weight)
 // CHECK: scf.if
-// CHECK: call @purl_sample_term
-// CHECK: quantum.measure
-// CHECK: arith.select
-// CHECK: arith.mulf
-// the loop carries the purl.applied tag
+// CHECK: purl.renew
+// CHECK: purl.yield
+// decision-audit attributes
 // CHECK: purl.applied
-// legalized output: weighted Z sample, still returns f64
-// CHECK: quantum.measure
-// CHECK: arith.mulf
+// CHECK: purl.strategy = "migrate"
+// NO quasi-probability weight fold and NO sample-term hook
+// CHECK-NOT: arith.mulf
+// CHECK-NOT: @purl_sample_term
+// the expval SURVIVES (gamma=1), still returns f64
 // CHECK: return {{.*}} : f64
 
 func.func @rus_program() -> f64 {

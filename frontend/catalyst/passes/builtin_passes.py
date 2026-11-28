@@ -167,9 +167,9 @@ def purl_setup_inputs(
 
     Purl detects *carry-type* dynamic quantum loops (a live qubit held across a
     measurement-conditioned ``while`` loop), selects a cut strategy from a
-    hardware cost model, and -- when profitable -- emits an abstract ``purl.qcut``
+    hardware cost model, and -- when profitable -- emits an abstract ``purl.renew``
     op that bounds the carried wire's coherent depth (see ``doc/specs/PURL_SPEC.md``).
-    Pair with :func:`~.purl_lower_qcut` to expand the ``purl.qcut`` into its
+    Pair with :func:`~.purl_lower_renew` to expand the ``purl.renew`` into its
     concrete op sequence.
 
     Args:
@@ -211,14 +211,15 @@ def purl_setup_inputs(
 purl = qp.transform(pass_name="purl", setup_inputs=purl_setup_inputs)
 
 
-def purl_lower_qcut_setup_inputs():
+def purl_lower_renew_setup_inputs():
     """
-    Specify that the ``--purl-lower-qcut`` MLIR compiler pass should be applied to
+    Specify that the ``--purl-lower-renew`` MLIR compiler pass should be applied to
     the decorated QNode during :func:`~.qjit` compilation.
 
-    Mechanically expands each ``purl.qcut`` emitted by :func:`~.purl` into its
-    concrete op sequence (refresh: measure + reset + re-prep; knit: the
-    quasi-probability cut). Run it after :func:`~.purl`.
+    Mechanically expands each ``purl.renew`` emitted by :func:`~.purl` into its
+    concrete op sequence (refresh: measure + reset + re-prep each active wire;
+    migrate: 3-CNOT SWAP of each active onto its partner + reset the vacated wire).
+    Run it after :func:`~.purl`.
 
     Returns:
         :class:`QNode <pennylane.QNode>`
@@ -226,8 +227,8 @@ def purl_lower_qcut_setup_inputs():
     return (), {}
 
 
-purl_lower_qcut = qp.transform(
-    pass_name="purl-lower-qcut", setup_inputs=purl_lower_qcut_setup_inputs
+purl_lower_renew = qp.transform(
+    pass_name="purl-lower-renew", setup_inputs=purl_lower_renew_setup_inputs
 )
 
 

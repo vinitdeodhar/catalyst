@@ -3,7 +3,7 @@
 // the MIGRATE rewrite: a partner qubit threaded through the carry, a three-CNOT SWAP
 // in the cut guard, a reset of the swapped-out (abandoned) qubit, and the partner
 // register cleaned up after the loop. gamma=1: no weight, expval intact.
-// RUN: quantum-opt --purl="calib=%S/migrate_calib.json p=0.45 shots=200000 carry-qubit=0" %s | FileCheck %s
+// RUN: quantum-opt --purl="calib=%S/migrate_calib.json p=0.45 shots=200000 carry-qubit=0" --purl-lower-renew %s | FileCheck %s
 
 // a fresh partner qubit is allocated before the loop
 // CHECK: quantum.alloc
@@ -15,9 +15,8 @@
 // CHECK: quantum.custom "CNOT"
 // CHECK: quantum.custom "CNOT"
 // CHECK: quantum.custom "CNOT"
-// the swapped-out (abandoned) qubit is reset (measure + conditional PauliX)
-// CHECK: quantum.measure
-// CHECK: quantum.custom "PauliX"
+// the swapped-out (abandoned) qubit is reset via the honest multilevel purge
+// CHECK: quantum.custom "PurlResetMultilevel"
 // decision-audit attributes: migrate / swap / the ping-pong pair
 // CHECK: purl.cut = "swap"
 // CHECK-SAME: purl.pair = array<i64: 0, 1>

@@ -24,8 +24,9 @@ def PurlPass : Pass<"purl"> {
         The analysis + rewrite half of Purl (spec 3). Classifies the loop, computes
         body depth, proves the carried state (for refresh), runs the profitability
         cost model, and -- when profitable -- emits a single purl.renew op inside the
-        periodic cut guard with the chosen strategy baked in. Emits purl.* attributes
-        (class, window, known_state, strategy, C, predicted, predicted_fidelity).
+        periodic cut guard with the chosen strategy (refresh or migrate) baked in.
+        Emits purl.* attributes (class, window, known_state, strategy, C, predicted,
+        predicted_fidelity).
     }];
 
     let dependentDialects = [
@@ -58,20 +59,22 @@ def PurlPass : Pass<"purl"> {
             "Physical qubit index the carried wire maps to (placement input).">,
         Option<"depth", "depth", "int", /*default=*/"0",
             "Report purl.fidelity_at_depth at this runtime depth D in iterations (0 = off).">,
-        Option<"forceKnit", "force-knit", "bool", /*default=*/"false",
-            "Comparison arm (spec 13.7): select KNIT for an unknown state instead of "
-            "MIGRATE (the cost model's default). Refresh/none unaffected.">
+        Option<"globalTableau", "global-tableau", "bool", /*default=*/"false",
+            "Instrumentation baseline (spec §4.1): certify S2 by tracking the WHOLE "
+            "register stabilizer tableau (naive O(N^2)) instead of the slice-local "
+            "O(|S|^2) carry slice. Used to benchmark slice-local vs global certification "
+            "scaling; emits t_cert_global_ms vs t_cert_slice_ms on the module.">
     ];
 }
 
-def LowerQCutPass : Pass<"purl-lower-qcut"> {
+def LowerRenewPass : Pass<"purl-lower-renew"> {
     let summary = "Mechanically expand each purl.renew into its concrete op sequence.";
     let description = [{
         The code-generation half of Purl (spec 3.7). A purely mechanical rewrite that
         switches on purl.renew's `strategy`: `refresh` -> measure + reset + inline the
-        `prep` region (+ pauli_correction); `knit` -> sample-term RNG hook + basis
-        change to `axis` + measure + reset + eigenstate prep + 4*sigma*s weight fold.
-        Performs NO analysis; reads only the op.
+        `prep` region (+ pauli_correction) for each active wire; `migrate` -> 3-CNOT
+        SWAP of each active onto its partner + reset the vacated wire. Performs NO
+        analysis; reads only the op.
     }];
 
     let dependentDialects = [
@@ -80,6 +83,14 @@ def LowerQCutPass : Pass<"purl-lower-qcut"> {
         "func::FuncDialect",
         "catalyst::quantum::QuantumDialect",
         "catalyst::purl::PurlDialect"
+    ];
+
+    let options = [
+        Option<"legacyBinaryReset", "legacy-binary-reset", "bool", /*default=*/"false",
+            "Ablation (spec §1.3): lower resets as a naive measure + conditional-X "
+            "instead of the honest multilevel |2>->|1>->|0> purge "
+            "(quantum.custom \"PurlResetMultilevel\"). The binary form cannot clear "
+            "|2> leakage, which the Suite-A leakage ablation exposes.">
     ];
 }
 

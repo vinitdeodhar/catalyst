@@ -52,7 +52,7 @@ from catalyst.passes.builtin_passes import (
     ppr_to_mbqc,
     ppr_to_ppm,
     purl,
-    purl_lower_qcut,
+    purl_lower_renew,
     reduce_t_depth,
     to_ppr,
 )
@@ -72,7 +72,7 @@ __all__ = (
     "combine_global_phases",
     "cancel_inverses",
     "purl",
-    "purl_lower_qcut",
+    "purl_lower_renew",
     "merge_rotations",
     "parity_synth",
     "diagonalize_measurements",

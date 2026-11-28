@@ -1,15 +1,19 @@
-// RUN: quantum-opt --purl="calib=unit p=0.625 C=4" --purl-lower-qcut %s | FileCheck %s
+// RUN: quantum-opt --purl="calib=unit p=0.625 C=4" --purl-lower-renew %s | FileCheck %s
 //
 // The body applies a Hadamard to the carried wire every iteration. H is Clifford
 // but NOT a Pauli (it maps X->Z), so the carried state is not a known fixed
-// state: the pass cannot prove it and must fall back to the general
-// quasi-probability gamma = 4 cut (with @purl_sample_term and an f64 weight).
+// state: the pass cannot prove it, so REFRESH is inapplicable. On this flat (unit)
+// calibration there is no coupling map, so MIGRATE has no partner either: the pass
+// classifies the carry, records known_state = "none", and does NOT fire.
 
-// CHECK: func.func private @purl_sample_term
-// CHECK: scf.while ({{.*}}) : (i1, !quantum.bit, i32, f64) -> (i1, !quantum.bit, i32, f64)
-// CHECK: call @purl_sample_term
-// CHECK: purl.cut = "quasiprobability"
+// the carry is unchanged: no i32 counter / partner wire added, no renewal
+// CHECK: scf.while ({{.*}}) : (i1, !quantum.bit) -> (i1, !quantum.bit)
 // CHECK: purl.known_state = "none"
+// CHECK: purl.strategy = "none"
+// no cut mechanism is applicable (refresh unprovable, no migrate partner)
+// CHECK-NOT: purl.renew
+// CHECK-NOT: purl.strategy = "refresh"
+// CHECK-NOT: purl.strategy = "migrate"
 
 func.func @unprovable() -> f64 {
   %true = arith.constant true

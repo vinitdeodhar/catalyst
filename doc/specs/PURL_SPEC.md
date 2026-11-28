@@ -147,7 +147,7 @@ Purl is split into **two passes** so analysis and code-generation never mix:
   everything**; at each chosen cut site it emits a single high-level
   **`purl.renew`** op (3.7) with every decision baked into it. Options: see the
   glossary in 3.0.
-- **`--purl-lower-qcut`** — a purely **mechanical** lowering (3.7) that expands
+- **`--purl-lower-renew`** — a purely **mechanical** lowering (3.7) that expands
   each `purl.renew` into its concrete op sequence. It performs **no** analysis
   (no proof, no cost model) and reads only the op's own operands, attributes, and
   `prep` region.
@@ -159,7 +159,7 @@ register-threaded qubits). The rewrite (3.5) fires on carry loops with an
 
 ### 3.0 `--purl` options (glossary)
 
-All options live on `--purl`; `--purl-lower-qcut` takes none (every decision they
+All options live on `--purl`; `--purl-lower-renew` takes none (every decision they
 influence is baked into the `purl.renew` op). Four provenance classes:
 **hardware** (device properties, from the calibration dataset), **placement** (the
 logical→physical wire binding, from mapping/routing — a *selector* into the
@@ -292,7 +292,7 @@ under test, and a discard arm would not be answering the same question.
 
 Both rewrites *insert a `purl.renew` op* (3.7) rather than expanding a cut
 inline — `--purl` builds the carry surgery + guard and bakes the strategy into the
-op; `--purl-lower-qcut` produces the actual op sequence.
+op; `--purl-lower-renew` produces the actual op sequence.
 
 **REFRESH (gamma=1)** — fires when `known_state ∈ {identity, pauli}`: extend the
 carry with an `i32` counter and, every C failing iterations, emit
@@ -396,7 +396,7 @@ a small **Purl-owned dialect** (`purl.renew`, formerly `purl.qcut`) that names t
 cut abstractly. (The op lives in its own dialect rather than the core `quantum`
 dialect so the transform is self-contained; it reuses quantum-dialect value types —
 `!quantum.bit` — and the `quantum` observable attribute for its `axis`.) The lowering
-pass keeps its name, **`--purl-lower-qcut`**. Only the **refresh** and **knit**
+pass keeps its name, **`--purl-lower-renew`**. Only the **refresh** and **knit**
 strategies use `purl.renew`; **migrate** (§13) is not quasi-probability and emits its
 three-CNOT SWAP + reset directly (no `purl.renew` op).
 
@@ -428,14 +428,14 @@ built by `--purl` (which alone knows `strategy` and `C`); the op sits inside tha
 guard. Verifier: `refresh` takes/returns one qubit and no weight; `knit` takes/
 returns a qubit and an `f64` weight.
 
-**`--purl-lower-qcut`** is a single mechanical rewrite that switches on `strategy`
+**`--purl-lower-renew`** is a single mechanical rewrite that switches on `strategy`
 and needs nothing beyond the op itself:
 - `refresh` → `quantum.measure` + reset + inline the `prep` region (+ apply
   `pauli_correction` before the observable). gamma=1, no RNG, no weight.
 - `knit` → `func.call @purl_sample_term` (RNG hook) → basis change to `axis` →
   `measure` → reset → eigenstate prep → fold `4·sigma·s` into `%w'`. gamma=4.
 
-Running `--purl-lower-qcut` immediately after `--purl` reproduces the same lowered
+Running `--purl-lower-renew` immediately after `--purl` reproduces the same lowered
 program the monolithic inline rewrite would have emitted: the two-phase split is an
 internal refactor with no change to the final IR, while giving a stable,
 inspectable `purl.renew` level in between (useful for `--analyze-only` dumps and
@@ -466,7 +466,7 @@ func.func @rus() -> f64 {
 }
 ```
 
-*(b) After `--purl` (= input to `--purl-lower-qcut`).* An `i32` counter is threaded
+*(b) After `--purl` (= input to `--purl-lower-renew`).* An `i32` counter is threaded
 through the carry; the failing branch gets an `if counter==C` guard holding one
 self-contained `purl.renew`. Analyses land as `purl.*` attributes.
 
@@ -506,7 +506,7 @@ func.func @rus() -> f64
 }
 ```
 
-*(c) After `--purl-lower-qcut`.* The `purl.renew` is mechanically expanded to
+*(c) After `--purl-lower-renew`.* The `purl.renew` is mechanically expanded to
 measure + reset + inline the `prep` region (γ=1; the measured value is discarded —
 the noisy state is thrown away and the ideal `|psi0>` re-prepared). Only the guarded
 `scf.if` changes; everything else is byte-identical to (b).
@@ -1005,7 +1005,7 @@ placement (Purl changes the circuit, §3.0 note).
 
 **Output side — compiling the transformed IR (the real work, largely out of scope
 per §9):**
-1. **Purl dialect (`purl.renew`) + `--purl-lower-qcut`** — a small self-contained
+1. **Purl dialect (`purl.renew`) + `--purl-lower-renew`** — a small self-contained
    dialect and its lowering pass (§3.7). Additive; no change to the core `quantum`
    dialect (it reuses `!quantum.bit` and the quantum observable attr).
 2. **Reset** — refresh needs measure→|0>; no native `quantum.reset`, so expand as
@@ -1037,7 +1037,7 @@ per §9):**
 purl/
   pass/            # Purl MLIR passes (in the Catalyst tree)
     Purl.cpp          # --purl: analysis + rewrite; emits purl.renew
-    LowerQCut.cpp     # --purl-lower-qcut: mechanical expansion of purl.renew
+    LowerQCut.cpp     # --purl-lower-renew: mechanical expansion of purl.renew
     PurlDialect.td    # the Purl-owned dialect
     PurlOps.td        # the purl.renew op definition (+ purl attrs)
     tests/*.mlir      # FileCheck tests (§7): insertion and lowering, run by lit
@@ -1456,7 +1456,7 @@ measured end to end through the real compiler.
 ### 14.1 Architecture — one uniform path
 
 ```
-@qjit @purl_lower_qcut @purl(calib=…, p=…, shots=…) @qml.qnode(QSimDevice(…), mcm_method="one-shot")
+@qjit @purl_lower_renew @purl(calib=…, p=…, shots=…) @qml.qnode(QSimDevice(…), mcm_method="one-shot")
         └── the program (prepare a held state; measurement-conditioned while_loop; return expval)
 ```
 
@@ -1465,7 +1465,7 @@ Three pieces, each generic (no benchmark branching):
    *decides* the strategy from the program's provability + the calibration (§3.4/§3.5;
    the eval never names refresh/knit/migrate). The delivered ideal (a fixed Bloch
    vector, or a per-shot reference) is computed classically for the fidelity score.
-2. **Both passes in the pipeline.** `@purl` then `@purl_lower_qcut` as QNode
+2. **Both passes in the pipeline.** `@purl` then `@purl_lower_renew` as QNode
    transforms — the exact passes of §3, run by Catalyst, not re-invoked externally.
 3. **The qsim device replaces lightning** (§14.2), reading the *same* calibration JSON
    the passes read.

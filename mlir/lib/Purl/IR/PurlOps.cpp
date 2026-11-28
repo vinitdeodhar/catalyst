@@ -33,15 +33,34 @@ using namespace catalyst::purl;
 
 LogicalResult RenewOp::verify()
 {
-    const bool isKnit = getStrategy() == Strategy::knit;
-    const bool hasWeightIn = static_cast<bool>(getInWeight());
-    const bool hasWeightOut = static_cast<bool>(getOutWeight());
+    const size_t nActive = getActives().size();
+    const size_t nPartner = getPartners().size();
+    const size_t nOutActive = getOutActives().size();
+    const size_t nOutPartner = getOutPartners().size();
 
-    if (isKnit && !(hasWeightIn && hasWeightOut)) {
-        return emitOpError("`knit` strategy requires an f64 weight operand and result");
+    if (nOutActive != nActive)
+        return emitOpError("expects |out_actives| == |actives|");
+
+    if (getStrategy() == Strategy::refresh) {
+        if (nPartner != 0)
+            return emitOpError("`refresh` strategy takes no partner wires");
+        if (nOutPartner != 0)
+            return emitOpError("`refresh` strategy yields no partner wires");
+        Block &prep = getPrep().front();
+        if (prep.getNumArguments() != nActive)
+            return emitOpError("`refresh` prep region must take one argument per "
+                               "active wire");
+        auto yield = cast<YieldOp>(prep.getTerminator());
+        if (yield.getQubits().size() != nActive)
+            return emitOpError("`refresh` prep region must yield one qubit per "
+                               "active wire");
     }
-    if (!isKnit && (hasWeightIn || hasWeightOut)) {
-        return emitOpError("`refresh` strategy must not carry a weight");
+    else { // migrate
+        if (nPartner != nActive)
+            return emitOpError("`migrate` strategy requires |partners| == |actives|");
+        if (nOutPartner != nPartner)
+            return emitOpError("`migrate` strategy requires |out_partners| == "
+                               "|partners|");
     }
     return success();
 }

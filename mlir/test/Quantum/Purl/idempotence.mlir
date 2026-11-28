@@ -1,14 +1,14 @@
-// RUN: quantum-opt --purl="calib=unit p=0.625 C=4" --purl="calib=unit p=0.625 C=4" --purl-lower-qcut %s | FileCheck %s
+// RUN: quantum-opt --purl="calib=%S/migrate_calib.json p=0.45 carry-qubit=0" --purl="calib=%S/migrate_calib.json p=0.45 carry-qubit=0" %s | FileCheck %s
 //
 // Running the pass twice equals running it once: the purl.applied guard blocks a
-// second carry extension, so the carry stays 4-element (not 6) and there is a
-// single purl_sample_term declaration.
+// second carry extension, so the migrate carry stays 4-element (not 6) and a single
+// migrate purl.renew survives.
 
-// exactly one sample-term declaration survives (not two)
-// CHECK: func.func private @purl_sample_term
-// CHECK-NOT: func.func private @purl_sample_term
 // carry stays 4-element after a second run (no double extension)
-// CHECK: scf.while ({{.*}}) : (i1, !quantum.bit, i32, f64) -> (i1, !quantum.bit, i32, f64)
+// CHECK: scf.while ({{.*}}) : (i1, !quantum.bit, i32, !quantum.bit) -> (i1, !quantum.bit, i32, !quantum.bit)
+// exactly one migrate renew survives (not two)
+// CHECK: purl.renew
+// CHECK-NOT: purl.renew
 // CHECK: purl.applied
 
 func.func @rus_program() -> f64 {

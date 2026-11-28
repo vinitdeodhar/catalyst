@@ -1,16 +1,15 @@
-// RUN: quantum-opt --purl="calib=unit p=0.625 C=3" --purl-lower-qcut %s | FileCheck %s
+// RUN: quantum-opt --purl="calib=unit p=0.625 C=3" --purl-lower-renew %s | FileCheck %s
 //
-// Two-phase pipeline: --purl inserts a REFRESH purl.renew, then --purl-lower-qcut
+// Two-phase pipeline: --purl inserts a REFRESH purl.renew, then --purl-lower-renew
 // mechanically expands it. After lowering there is NO purl.renew left; the cut has
-// become measure (end segment) + conditional-X reset + the inlined |psi0> prep
-// (H T H T H). No sample fn (refresh is weight-free). expval survives.
+// become the honest multilevel reset (PurlResetMultilevel, spec §1.3) + the inlined
+// |psi0> prep (H T H T H). No sample fn (refresh is weight-free). expval survives.
 
 // CHECK-NOT: purl.renew
 // CHECK-NOT: @purl_sample_term
 // CHECK: scf.if
-// expanded: measure, reset, re-prepare |psi0>
-// CHECK: quantum.measure
-// CHECK: quantum.custom "PauliX"
+// expanded: multilevel |2>->|1>->|0> reset, then re-prepare |psi0>
+// CHECK: quantum.custom "PurlResetMultilevel"
 // CHECK: quantum.custom "Hadamard"
 // CHECK: quantum.custom "T"
 // CHECK: return {{.*}} : f64

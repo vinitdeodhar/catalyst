@@ -1,4 +1,4 @@
-// RUN: quantum-opt --purl="calib=%S/backend_leaky.json p=0.625 shots=20000" --purl-lower-qcut %s | FileCheck %s
+// RUN: quantum-opt --purl="calib=%S/backend_leaky.json p=0.625 shots=20000" --purl-lower-renew %s | FileCheck %s
 //
 // Profitability model (3.5) on a failure-identity RUS (held magic state) under a
 // leaky calibration: the tier-1 REFRESH strategy wins. Rewrite = reset +

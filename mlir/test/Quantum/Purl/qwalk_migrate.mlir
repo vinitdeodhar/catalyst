@@ -4,7 +4,7 @@
 // T is NON-Clifford, so the known-state proof returns UNKNOWN -> refresh unsound. On
 // a coupling-map calib with a cheap partner edge, the cost model selects MIGRATE
 // (gamma=1, no variance floor) and rewrites with a partner qubit + three-CNOT SWAP.
-// RUN: quantum-opt --purl="calib=%S/migrate_calib.json p=0.5 shots=200000 carry-qubit=0" %s | FileCheck %s
+// RUN: quantum-opt --purl="calib=%S/migrate_calib.json p=0.5 shots=200000 carry-qubit=0" --purl-lower-renew %s | FileCheck %s
 
 // CHECK-LABEL: func.func @qwalk
 // held non-Clifford reference prep survives before the loop
@@ -13,10 +13,10 @@
 // CHECK: scf.while ({{.*}}) : (i1, !quantum.bit, i32, !quantum.bit) -> (i1, !quantum.bit, i32, !quantum.bit)
 // the net-identity non-Clifford coupling survives in the body
 // CHECK: quantum.custom "T"
-// the migrate SWAP (three CNOTs on the pair) + reset of the abandoned qubit
+// the migrate SWAP (three CNOTs on the pair) + multilevel purge of the abandoned qubit
 // CHECK: scf.if
 // CHECK: quantum.custom "CNOT"
-// CHECK: quantum.custom "PauliX"
+// CHECK: quantum.custom "PurlResetMultilevel"
 // decision-audit attributes: migrate / swap / the ping-pong pair; never refresh/knit
 // CHECK: purl.cut = "swap"
 // CHECK-SAME: purl.known_state = "none"

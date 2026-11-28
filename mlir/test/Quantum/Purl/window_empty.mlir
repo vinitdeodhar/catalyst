@@ -1,13 +1,15 @@
 // RUN: quantum-opt --purl="analyze-only=true calib=%S/backend_tiny.json" --verify-diagnostics %s
 //
-// With a tiny T2 the coherence ceiling C_max falls below the variance floor
-// C_min: the window is empty, a compile-time diagnostic, and no transform.
+// The carried wire is acted on by a (Clifford-but-not-Pauli) Hadamard each
+// iteration, so REFRESH is unprovable. This flat (tiny) calibration has no coupling
+// map, so MIGRATE has no partner either: the pass declines to fire and reports a
+// remark. No transform.
 
 func.func @carry_tinyT2() -> i1 {
   %true = arith.constant true
   %reg = quantum.alloc( 1) : !quantum.reg
   %q0 = quantum.extract %reg[ 0] : !quantum.reg -> !quantum.bit
-  // expected-error@+1 {{empty cut-period window}}
+  // expected-remark@+1 {{unknown state with no migrate partner}}
   %res:2 = scf.while (%f = %true, %q = %q0) : (i1, !quantum.bit) -> (i1, !quantum.bit) {
     scf.condition(%f) %f, %q : i1, !quantum.bit
   } do {
