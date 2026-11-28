@@ -561,6 +561,17 @@ void __catalyst__qis__PauliX(QUBIT *qubit, const Modifiers *modifiers)
                                           MODIFIERS_ARGS(modifiers));
 }
 
+// Purl multilevel reset (spec PURL-EVAL-V2 §1.3): the honest |2>->|1>->|0> purge
+// emitted by --purl-lower-renew. Forwarded as a named operation; the qutrit device
+// (QSimQubit) implements the leakage-clearing semantics, other devices treat it as a
+// reset-to-|0>.
+void __catalyst__qis__PurlResetMultilevel(QUBIT *qubit, const Modifiers *modifiers)
+{
+    getQuantumDevicePtr()->NamedOperation(
+        "PurlResetMultilevel", {}, {reinterpret_cast<QubitIdType>(qubit)},
+        MODIFIERS_ARGS(modifiers));
+}
+
 void __catalyst__qis__PauliY(QUBIT *qubit, const Modifiers *modifiers)
 {
     getQuantumDevicePtr()->NamedOperation("PauliY", {}, {reinterpret_cast<QubitIdType>(qubit)},

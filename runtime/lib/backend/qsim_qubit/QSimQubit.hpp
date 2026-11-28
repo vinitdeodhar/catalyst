@@ -10,19 +10,29 @@
 
 #pragma once
 
-// QSimQubit -- a Catalyst runtime device (QuantumDevice plugin) that is the C++
-// port of mlir/purl/sim/qsim.py: a Monte-Carlo TRAJECTORY statevector simulator
-// with the Purl noise model (per-gate depolarizing, idle amplitude-damping +
-// pure-dephasing over gate/readout/feedback durations, per-2q-gate ABSORBING
-// leakage, readout flip). It lets a compiled Catalyst program -- with the two Purl
-// passes in the pipeline -- execute against the SAME hardware calibration the
-// passes read, so delivered fidelity under decoherence is measured end to end.
+// QSimQubit -- a Catalyst runtime device (QuantumDevice plugin): a 3-level QUTRIT
+// ({|0>,|1>,|2>}^N) Monte-Carlo TRAJECTORY statevector simulator with the Purl
+// honest-physics noise model (spec PURL-EVAL-V2 §3.1). It is the execution backend
+// for Suite A: a compiled Catalyst program -- with the two Purl passes in the
+// pipeline -- runs against the SAME hardware calibration the passes read, so
+// delivered fidelity under decoherence + leakage is measured end to end.
+//
+// Why qutrit: |2> is a REAL amplitude (not a classical flag). Leakage moves |1> ->
+// |2> population; a 2q gate touching a |2> operand suffers depolarizing seepage +
+// phase scrambling; T1 relaxes |2> -> |1> -> |0>; neutral-atom heating raises the
+// per-gate leak rate with a per-wire gate-count age that is cleared ONLY by the
+// multilevel reset (PurlResetMultilevel) or a cold-partner migrate swap. The naive
+// binary reset (measure + conditional-X) canNOT clear |2>, which the Suite-A leakage
+// ablation exposes.
 //
 // The flat calibration (T1/T2, gate/readout/tau durations, p1/p2/p_ro/p_meas,
-// p_leak) and the global noise scale `lam` arrive as device kwargs; the Python
-// device (frontend) flattens them from the shared ibm_eagle_r3.json via the same
-// ibm_dataset.carried_calib loader the passes use. One trajectory per execution;
-// the eval harness averages over calls (as sim/qsim.py is used per shot).
+// p_leak, heating_eta) and the global noise scale `lam` arrive as device kwargs; the
+// Python device flattens them from the shared calibration JSON via the same loader
+// the passes use. One trajectory per execution; the eval harness averages over
+// shots x seeds.
+//
+// State: psi_ is a base-3 statevector of dimension 3^n (qutrit q's trit =
+// (idx / 3^q) % 3, little-endian). The big kernels are OpenMP-parallelized.
 
 #include <cmath>
 #include <complex>
@@ -32,6 +42,10 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #include "DataView.hpp"
 #include "QuantumDevice.hpp"
@@ -49,21 +63,24 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
     double p1_ = 0.0, p2_ = 0.0, p_ro_ = 0.0, p_meas_ = 0.0, p_leak_ = 0.0;
     double p_leak_partner_ = 0.0;     // leakage on the migrate partner (clean) edge
     long partner_qubit_ = -1;         // migrate partner qubit index (grown top slot)
-    double tau_age_ = INFINITY;       // aging scale: leak rate *= (1 + age/tau_age).
-                                      // INF = memoryless (no aging; the default).
+    double heating_eta_ = 0.0;        // neutral-atom per-2q-gate heating: effective
+                                      // leak rate += heating_eta * age (gate count),
+                                      // cleared on multilevel reset / cold-partner swap.
+    double tau_age_ = INFINITY;       // legacy aging scale (leak *= 1 + age/tau_age);
+                                      // INF = off. heating_eta is the §2 model.
     double lam_ = 1.0;                 // global noise scale (0 = exactly noiseless)
     double inv_T1_ = 0.0, inv_Tphi_ = 0.0;
 
-    // --- trajectory state ---
+    // --- trajectory state (base-3) ---
     std::size_t n_ = 0, shots_ = 0;
     std::size_t live_ = 0;            // qubits allocated but not yet released
-    std::vector<cd> psi_;             // statevector, little-endian (qubit 0 = LSB)
-    std::vector<char> leaked_;        // absorbing per-qubit leakage flags
-    std::vector<double> age_;         // per-qubit accumulated 2q-gate usage (aging)
+    std::size_t dim_ = 1;            // 3^n_
+    std::vector<std::size_t> pow3_;  // pow3_[q] = 3^q
+    std::vector<cd> psi_;            // qutrit statevector, base-3 little-endian
+    std::vector<double> age_;        // per-qubit accumulated 2q-gate count (heating)
     std::mt19937 own_rng_{0};
-    std::mt19937 *rng_ = &own_rng_;   // runtime PRNG when provided (reproducible)
+    std::mt19937 *rng_ = &own_rng_;  // runtime PRNG when provided (reproducible)
 
-    // measurement-result storage (Result = bool*), plus a cached observable
     bool res_true_ = true, res_false_ = false;
     struct Obs { ObsId id; QubitIdType wire; };
     std::vector<Obs> obs_;
@@ -91,6 +108,7 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
         p_leak_ = get("p_leak", 0.0);
         p_leak_partner_ = get("p_leak_partner", p_leak_);
         partner_qubit_ = (long)std::llround(get("partner_qubit", -1.0));
+        heating_eta_ = get("heating_eta", 0.0);
         tau_age_ = get("tau_age", INFINITY);
         lam_ = get("lam", 1.0);
         if (!std::isinf(T1_) && !std::isinf(T2_) && T1_ > 0 && T2_ > 0) {
@@ -105,26 +123,39 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
     QSimQubit &operator=(QSimQubit &&) = delete;
 
     // ---------------- qubit / execution management ----------------
-    // Additive allocation: a program may allocate more than one register (e.g. the
-    // migrate rewrite adds a fresh partner qubit as a separate quantum.alloc). Append
-    // the new qubits as high-order wires in |0> -- little-endian, so existing
-    // amplitudes keep their indices -- and hand back ids offset past the live count.
+  private:
+    void rebuildPow3()
+    {
+        pow3_.assign(n_, 1);
+        std::size_t p = 1;
+        for (std::size_t q = 0; q < n_; ++q) {
+            pow3_[q] = p;
+            p *= 3;
+        }
+        dim_ = p;
+    }
+
+  public:
+    // Additive allocation (base-3). New qubits are high-order trits in |0>; existing
+    // amplitudes keep their base-3 index (new high trits = 0), so a mid-circuit
+    // partner alloc (the migrate rewrite) does not disturb the live state.
     auto AllocateQubits(std::size_t n) -> std::vector<QubitIdType> override
     {
         std::size_t base = n_;
+        std::size_t oldDim = dim_;
         n_ += n;
+        rebuildPow3();
         std::vector<cd> old;
         old.swap(psi_);
-        psi_.assign(std::size_t(1) << n_, cd(0.0, 0.0));
+        psi_.assign(dim_, cd(0.0, 0.0));
         if (base == 0) {
             if (!psi_.empty())
                 psi_[0] = cd(1.0, 0.0);
         }
         else {
-            for (std::size_t i = 0; i < old.size(); ++i) // new bits = 0 -> same index
+            for (std::size_t i = 0; i < oldDim; ++i) // new trits = 0 -> same index
                 psi_[i] = old[i];
         }
-        leaked_.resize(n_, 0);
         age_.resize(n_, 0.0);
         live_ += n;
         std::vector<QubitIdType> ids(n);
@@ -132,18 +163,15 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
             ids[i] = (QubitIdType)(base + i);
         return ids;
     }
-    // Non-destructive until the last register is freed. A mid-circuit release (the
-    // migrate partner, reset to |0> and disentangled) must NOT wipe the state before
-    // the terminal observable; only a full release resets the trajectory so the next
-    // one-shot run starts fresh.
     void ReleaseQubits(const std::vector<QubitIdType> &ids) override
     {
         live_ -= std::min(live_, ids.size());
         if (live_ == 0) {
             psi_.clear();
-            leaked_.clear();
             age_.clear();
+            pow3_.clear();
             n_ = 0;
+            dim_ = 1;
         }
     }
     auto GetNumQubits() const -> std::size_t override { return n_; }
@@ -156,59 +184,78 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
     }
 
   private:
-    // ---------------- statevector kernels (little-endian) ----------------
-    static std::size_t bit(std::size_t idx, std::size_t q) { return (idx >> q) & 1U; }
+    // ---------------- base-3 statevector kernels ----------------
+    int trit(std::size_t idx, std::size_t q) const { return (int)((idx / pow3_[q]) % 3); }
 
+    void renorm()
+    {
+        double nrm = 0.0;
+        for (auto &z : psi_)
+            nrm += std::norm(z);
+        if (nrm > 0) {
+            double inv = 1.0 / std::sqrt(nrm);
+#pragma omp parallel for schedule(static)
+            for (long long i = 0; i < (long long)dim_; ++i)
+                psi_[(std::size_t)i] *= inv;
+        }
+    }
+
+    // apply a 2x2 U on the {|0>,|1>} subspace of qutrit q (|2> untouched)
     void apply1q(const cd U[2][2], std::size_t q)
     {
-        const std::size_t step = std::size_t(1) << q;
-        for (std::size_t i = 0; i < psi_.size(); ++i) {
-            if (bit(i, q))
+        const std::size_t step = pow3_[q];
+#pragma omp parallel for schedule(static)
+        for (long long ii = 0; ii < (long long)dim_; ++ii) {
+            std::size_t i = (std::size_t)ii;
+            if (trit(i, q) != 0)
                 continue;
-            std::size_t j = i | step;
+            std::size_t j = i + step; // trit 0 -> 1
             cd a = psi_[i], b = psi_[j];
             psi_[i] = U[0][0] * a + U[0][1] * b;
             psi_[j] = U[1][0] * a + U[1][1] * b;
         }
     }
 
-    // apply the 2x2 U on `target`, conditioned on every control bit being 1
+    // apply U on target's {|0>,|1>} conditioned on every control trit == 1
     void applyCtrl1q(const cd U[2][2], const std::vector<std::size_t> &controls,
                      std::size_t target)
     {
-        const std::size_t step = std::size_t(1) << target;
-        for (std::size_t i = 0; i < psi_.size(); ++i) {
-            if (bit(i, target))
+        const std::size_t step = pow3_[target];
+#pragma omp parallel for schedule(static)
+        for (long long ii = 0; ii < (long long)dim_; ++ii) {
+            std::size_t i = (std::size_t)ii;
+            if (trit(i, target) != 0)
                 continue;
             bool ok = true;
             for (auto c : controls)
-                if (!bit(i, c)) {
+                if (trit(i, c) != 1) {
                     ok = false;
                     break;
                 }
             if (!ok)
                 continue;
-            std::size_t j = i | step;
+            std::size_t j = i + step;
             cd a = psi_[i], b = psi_[j];
             psi_[i] = U[0][0] * a + U[0][1] * b;
             psi_[j] = U[1][0] * a + U[1][1] * b;
         }
     }
 
-    double probOne(std::size_t q) const
+    double probTrit(std::size_t q, int d) const
     {
         double p = 0.0;
-        for (std::size_t i = 0; i < psi_.size(); ++i)
-            if (bit(i, q))
+        for (std::size_t i = 0; i < dim_; ++i)
+            if (trit(i, q) == d)
                 p += std::norm(psi_[i]);
         return p;
     }
 
-    void collapse(std::size_t q, int outcome)
+    // collapse qutrit q onto trit value d (project + renormalize)
+    void collapseTrit(std::size_t q, int d)
     {
         double nrm = 0.0;
-        for (std::size_t i = 0; i < psi_.size(); ++i) {
-            if ((int)bit(i, q) != outcome)
+        for (std::size_t i = 0; i < dim_; ++i) {
+            if (trit(i, q) != d)
                 psi_[i] = cd(0.0, 0.0);
             else
                 nrm += std::norm(psi_[i]);
@@ -220,14 +267,30 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
         }
     }
 
-    // ---------------- noise channels (port of qsim.py) ----------------
+    // relabel trit `from` -> `to` on qutrit q (move amplitudes between levels). Assumes
+    // the `to` level is empty for that branch (true right after a collapse to `from`).
+    void relabelTrit(std::size_t q, int from, int to)
+    {
+        if (from == to)
+            return;
+        const std::size_t sf = pow3_[q] * (std::size_t)from;
+        const std::size_t sto = pow3_[q] * (std::size_t)to;
+        for (std::size_t i = 0; i < dim_; ++i) {
+            if (trit(i, q) != from)
+                continue;
+            std::size_t base = i - sf;
+            psi_[base + sto] = psi_[i];
+            psi_[i] = cd(0.0, 0.0);
+        }
+    }
+
+    // ---------------- Pauli helpers (on the {0,1} subspace) ----------------
     static void pauli(char kind, cd U[2][2])
     {
         if (kind == 'X') { U[0][0] = 0; U[0][1] = 1; U[1][0] = 1; U[1][1] = 0; }
         else if (kind == 'Y') { U[0][0] = 0; U[0][1] = cd(0,-1); U[1][0] = cd(0,1); U[1][1] = 0; }
         else { U[0][0] = 1; U[0][1] = 0; U[1][0] = 0; U[1][1] = -1; }  // Z
     }
-
     void applyPauli(char kind, std::size_t q)
     {
         cd U[2][2];
@@ -235,45 +298,66 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
         apply1q(U, q);
     }
 
-    // trajectory idle: amplitude damping + pure dephasing on qubit q for time dt
+    // apply a random phase e^{i*theta} to the |2> branch of q (leakage phase scramble)
+    void scramblePhase2(std::size_t q)
+    {
+        double theta = 2.0 * M_PI * urand();
+        cd ph = std::exp(cd(0.0, theta));
+        const std::size_t s2 = pow3_[q] * 2;
+        for (std::size_t i = 0; i < dim_; ++i)
+            if (trit(i, q) == 2) {
+                (void)s2;
+                psi_[i] *= ph;
+            }
+    }
+
+    // ---------------- noise channels (qutrit trajectory) ----------------
+    // T1/T2 idle on qutrit q for time dt: amplitude damping |1>->|0> (rate 1/T1) and
+    // |2>->|1> (rate ~2/T1, the transmon ladder), plus pure dephasing on |1> and |2>.
     void idleQubit(std::size_t q, double dt)
     {
-        if (dt <= 0 || lam_ == 0.0)
+        if (dt <= 0 || lam_ == 0.0 || inv_T1_ <= 0.0)
             return;
         double eff = lam_ * dt;
-        if (inv_T1_ > 0) {
-            double gamma = 1.0 - std::exp(-eff * inv_T1_);
-            if (gamma > 0) {
-                double p1 = probOne(q);
-                const std::size_t step = std::size_t(1) << q;
-                if (urand() < gamma * p1) {
-                    // quantum jump |0><1|: move population 1 -> 0, kill 1-branch
-                    for (std::size_t i = 0; i < psi_.size(); ++i)
-                        if (!bit(i, q)) {
-                            psi_[i] = psi_[i | step];
-                            psi_[i | step] = cd(0.0, 0.0);
-                        }
-                }
-                else {
-                    double s = std::sqrt(1.0 - gamma);
-                    for (std::size_t i = 0; i < psi_.size(); ++i)
-                        if (bit(i, q))
-                            psi_[i] *= s;
-                }
-                double nrm = 0.0;
-                for (auto &z : psi_)
-                    nrm += std::norm(z);
-                if (nrm > 0) {
-                    double inv = 1.0 / std::sqrt(nrm);
-                    for (auto &z : psi_)
-                        z *= inv;
-                }
+        // |2> -> |1> (faster)
+        double g2 = 1.0 - std::exp(-2.0 * eff * inv_T1_);
+        if (g2 > 0) {
+            double p2 = probTrit(q, 2);
+            if (p2 > 0 && urand() < g2 * p2) {
+                collapseTrit(q, 2);
+                relabelTrit(q, 2, 1);
+            }
+            else {
+                double s = std::sqrt(1.0 - g2);
+                for (std::size_t i = 0; i < dim_; ++i)
+                    if (trit(i, q) == 2)
+                        psi_[i] *= s;
+                renorm();
             }
         }
+        // |1> -> |0>
+        double g1 = 1.0 - std::exp(-eff * inv_T1_);
+        if (g1 > 0) {
+            double p1 = probTrit(q, 1);
+            if (p1 > 0 && urand() < g1 * p1) {
+                collapseTrit(q, 1);
+                relabelTrit(q, 1, 0);
+            }
+            else {
+                double s = std::sqrt(1.0 - g1);
+                for (std::size_t i = 0; i < dim_; ++i)
+                    if (trit(i, q) == 1)
+                        psi_[i] *= s;
+                renorm();
+            }
+        }
+        // pure dephasing: a random Z-phase on |1> (and a scramble on |2>)
         if (inv_Tphi_ > 0) {
             double p_pd = 1.0 - std::exp(-eff * inv_Tphi_);
             if (urand() < p_pd / 2.0)
                 applyPauli('Z', q);
+            if (probTrit(q, 2) > 0 && urand() < p_pd / 2.0)
+                scramblePhase2(q);
         }
     }
 
@@ -290,7 +374,7 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
         }
     }
 
-    // per-gate depolarizing on the operated qubits (uniform Pauli, joint for nq>1)
+    // per-gate depolarizing on the operated {0,1} subspaces (uniform Pauli)
     void depol(const std::vector<std::size_t> &qs)
     {
         if (lam_ == 0.0)
@@ -306,7 +390,6 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
             applyPauli(r == 0 ? 'X' : r == 1 ? 'Y' : 'Z', qs[0]);
             return;
         }
-        // joint k-qubit depolarizing: a uniform non-identity Pauli string
         std::vector<int> picks(k);
         bool any = false;
         while (!any)
@@ -320,12 +403,9 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
             else if (picks[i] == 3) applyPauli('Z', qs[i]);
     }
 
-    // per-2q-gate ABSORBING leakage on every qubit the gate touches. Per-edge rate: a
-    // 2q gate touching the migrate partner qubit (the grown top slot) is a migrate SWAP
-    // on the clean partner edge, so it leaks at p_leak_partner_ (typically << body
-    // p_leak_); all other 2q gates leak at the body rate. This is what makes migrate
-    // able to win -- the swap onto a fresh, low-leakage carrier is genuinely cheaper
-    // than the leakage the body accrues (spec 13.1).
+    // per-2q-gate leakage |1> -> |2> + neutral-atom heating. The effective rate is the
+    // per-edge base (the clean partner edge for a migrate SWAP leaks far less) plus the
+    // heating term eta*age, where age counts 2q gates since the last reset/cold swap.
     void leak2q(const std::vector<std::size_t> &qs)
     {
         if (lam_ == 0.0)
@@ -336,24 +416,56 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
                 onPartner = true;
         double base = onPartner ? p_leak_partner_ : p_leak_;
         for (auto q : qs) {
-            // AGING (non-memoryless): a qubit that has been used/held longer leaks
-            // faster; a reset (Measure) zeroes its age. This is the one regime where
-            // migrate wins -- it keeps the data on ever-fresh, low-rate qubits while the
-            // unbounded arm lets it age. tau_age = INF recovers the memoryless model.
-            double rate = base * (1.0 + age_[q] / tau_age_);
-            age_[q] += 1.0;  // this 2q gate ages the qubit
+            double rate = base;
+            if (!std::isinf(tau_age_))
+                rate *= (1.0 + age_[q] / tau_age_);        // legacy aging lever
+            rate += heating_eta_ * age_[q];                // §2 heating (eta per gate)
+            age_[q] += 1.0;                                // this 2q gate ages the wire
             double pl = lam_ * rate;
-            if (pl > 0.0 && !leaked_[q] && urand() < pl)
-                leaked_[q] = 1;
+            if (pl > 0.0 && probTrit(q, 1) > 0 && urand() < pl) {
+                // leak event: the |1> population seeps out of the computational space
+                collapseTrit(q, 1);
+                relabelTrit(q, 1, 2);
+            }
         }
     }
 
-    bool anyLeaked(const std::vector<std::size_t> &qs) const
+    // a 2q gate touching a |2>-populated operand suffers depolarizing seepage + phase
+    // scrambling (the leaked level corrupts the interaction). Returns true if any
+    // operand was leaked (the computational action is then also scrambled, not clean).
+    bool seepage2q(const std::vector<std::size_t> &qs)
     {
+        bool leaked = false;
         for (auto q : qs)
-            if (leaked_[q])
-                return true;
-        return false;
+            if (probTrit(q, 2) > 1e-15) {
+                leaked = true;
+                scramblePhase2(q);
+            }
+        if (leaked) {
+            // depolarize the computational subspace of every touched wire
+            for (auto q : qs) {
+                int r = std::uniform_int_distribution<int>(0, 2)(*rng_);
+                applyPauli(r == 0 ? 'X' : r == 1 ? 'Y' : 'Z', q);
+            }
+        }
+        return leaked;
+    }
+
+    // multilevel reset (PurlResetMultilevel): purge the full manifold to |0> and clear
+    // the heating age. Samples the trit by Born, collapses, and relabels it to |0> so
+    // the wire ends disentangled in |0> -- clearing |2> leakage the binary reset cannot.
+    void resetMultilevel(std::size_t q)
+    {
+        double p0 = probTrit(q, 0), p1 = probTrit(q, 1), p2 = probTrit(q, 2);
+        double tot = p0 + p1 + p2;
+        int d = 0;
+        if (tot > 0) {
+            double u = urand() * tot;
+            d = (u < p0) ? 0 : (u < p0 + p1) ? 1 : 2;
+        }
+        collapseTrit(q, d);
+        relabelTrit(q, d, 0);
+        age_[q] = 0.0;
     }
 
     // build the 2x2 unitary of a 1q named gate (inverse-aware)
@@ -390,13 +502,16 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
         for (auto q : controlled_wires)
             ctrl.push_back((std::size_t)q);
 
-        // SWAP is emitted ONLY as the register-migrate swap-BACK, which exists purely
-        // to work around Catalyst's positional register lowering (a foreign wire cannot
-        // be re-inserted at another slot; the state must round-trip to its own slot).
-        // That round-trip is an implementation artifact, not physical cost, so the
-        // migrate cut is charged as a SINGLE swap: the first (real) swap runs as three
-        // noisy CNOTs, and this swap-back is applied IDEALLY (no idle/depol/leakage),
-        // matching the cost model's 3-CNOT charge (spec 13.2/13.3).
+        // The honest multilevel reset: unconditionally purge |2>->|1>->|0> and clear
+        // the heating age. Emitted by --purl-lower-renew for refresh/migrate resets.
+        if (name == "PurlResetMultilevel") {
+            resetMultilevel(w[0]);
+            return;
+        }
+
+        // The migrate swap-BACK: a positional-lowering artifact (round-trip to the own
+        // register slot), applied IDEALLY (no idle/depol/leakage), matching the cost
+        // model's single-swap charge (spec §13.2/13.3).
         if (name == "SWAP") {
             cd X[2][2] = {{cd(0, 0), cd(1, 0)}, {cd(1, 0), cd(0, 0)}};
             applyCtrl1q(X, {w[0]}, w[1]);
@@ -405,7 +520,6 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
             return;
         }
 
-        // multi-qubit named gates -> canonicalize to (controls..., target)
         std::string nm = name;
         std::vector<double> pr = params;
         if (nm == "CNOT") { nm = "PauliX"; ctrl.push_back(w[0]); w = {w[1]}; }
@@ -419,11 +533,12 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
         std::vector<std::size_t> touched = w;
         touched.insert(touched.end(), ctrl.begin(), ctrl.end());
 
-        // idle spectators for this op's duration (arity-based), like qsim
         idleOthers(touched, arity >= 2 ? gate2q_ : gate1q_);
 
-        // absorbing-leakage no-op: a 2q gate touching a leaked wire does not act
-        if (!(arity >= 2 && anyLeaked(touched))) {
+        // a 2q gate touching a leaked (|2>) operand seeps + scrambles instead of acting
+        // cleanly on the computational subspace.
+        bool seeped = (arity >= 2) && seepage2q(touched);
+        if (!seeped) {
             cd U[2][2];
             if (!unitary1q(nm, pr, inverse, U))
                 RT_FAIL(("QSimQubit: unsupported gate " + name).c_str());
@@ -441,37 +556,39 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
     {
         std::size_t q = (std::size_t)wire;
         idleOthers({q}, readout_);
-        // a leaked qubit reads out as garbage (uniform bit). A measurement RE-INITIALIZES
-        // the physical qubit (measure(reset) / the migrate carrier reset): it clears the
-        // absorbing leak flag AND the aging clock. Crucially it also COLLAPSES the
-        // statevector to the (garbage) computational outcome -- a leaked qubit's psi_ is
-        // a stale placeholder, so we must project it to a DEFINITE state, else clearing
-        // the flag would let later gates (the migrate swap-back) act on meaningless
-        // amplitude and manufacture a spurious benefit. Collapse -> a leaked-then-reset
-        // qubit is a well-defined |garbage>, same delivered error as staying garbage, so
-        // migrate stays NEUTRAL under memoryless leakage and only wins when aging makes
-        // fresh qubits genuinely leak less.
-        if (leaked_[q]) {
-            bool g = (urand() < 0.5);
-            collapse(q, g ? 1 : 0);
-            leaked_[q] = 0;
-            age_[q] = 0.0;
-            return g ? &res_true_ : &res_false_;
-        }
-        if (lam_ > 0 && p_meas_ > 0 && urand() < lam_ * p_meas_) {
-            int r = std::uniform_int_distribution<int>(0, 2)(*rng_);
-            applyPauli(r == 0 ? 'X' : r == 1 ? 'Y' : 'Z', q);
-        }
+
+        // pre-measurement depolarizing flip
+        if (lam_ > 0 && p_meas_ > 0 && urand() < lam_ * p_meas_)
+            applyPauli(std::uniform_int_distribution<int>(0, 2)(*rng_) == 0 ? 'X'
+                       : std::uniform_int_distribution<int>(0, 2)(*rng_) == 1 ? 'Y'
+                                                                              : 'Z',
+                       q);
+
+        // sample the trit by Born over {0,1,2}. A |2> readout is GARBAGE (uniform bit);
+        // measurement re-initializes the physical qubit, so clear the heating age.
+        double p0 = probTrit(q, 0), p1 = probTrit(q, 1), p2 = probTrit(q, 2);
+        double tot = p0 + p1 + p2;
         int outcome;
-        if (postselect.has_value())
+        if (postselect.has_value()) {
             outcome = *postselect;
-        else
-            outcome = (urand() < probOne(q)) ? 1 : 0;
-        collapse(q, outcome);
-        age_[q] = 0.0;   // measurement re-initializes the qubit -> reset the aging clock
-        int reported = outcome;
+            collapseTrit(q, outcome);
+            age_[q] = 0.0;
+            int reported = outcome;
+            if (lam_ > 0 && p_ro_ > 0 && urand() < lam_ * p_ro_)
+                reported = 1 - outcome;
+            return reported ? &res_true_ : &res_false_;
+        }
+        double u = (tot > 0 ? urand() * tot : 0.0);
+        int d = (u < p0) ? 0 : (u < p0 + p1) ? 1 : 2;
+        collapseTrit(q, d);
+        age_[q] = 0.0;
+        if (d == 2) {
+            // leaked readout: report a uniform garbage bit (the state stays in |2>)
+            return (urand() < 0.5) ? &res_true_ : &res_false_;
+        }
+        int reported = d;
         if (lam_ > 0 && p_ro_ > 0 && urand() < lam_ * p_ro_)
-            reported = 1 - outcome;
+            reported = 1 - d;
         return reported ? &res_true_ : &res_false_;
     }
 
@@ -489,26 +606,30 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
         std::size_t q = (std::size_t)o.wire;
         if (o.id == ObsId::Identity)
             return 1.0;
-        // a leaked wire is out of the computational subspace -> analytic <P> = 0
-        if (q < leaked_.size() && leaked_[q])
-            return 0.0;
+        // Pauli observables are supported on the {0,1} subspace; the |2> (leaked)
+        // population is out of the computational subspace and contributes 0 to <P>.
+        const std::size_t s1 = pow3_[q];
         if (o.id == ObsId::PauliZ) {
             double e = 0.0;
-            const std::size_t step = std::size_t(1) << q;
-            for (std::size_t i = 0; i < psi_.size(); ++i)
-                e += (i & step ? -1.0 : 1.0) * std::norm(psi_[i]);
+            for (std::size_t i = 0; i < dim_; ++i) {
+                int d = trit(i, q);
+                if (d == 0)
+                    e += std::norm(psi_[i]);
+                else if (d == 1)
+                    e -= std::norm(psi_[i]);
+                // d == 2: leaked, contributes 0
+            }
             return e;
         }
-        // PauliX / PauliY: <P> = <psi| P_q |psi> via the flipped-partner amplitude
+        // PauliX / PauliY: off-diagonal between |0> and |1> only
         cd acc(0.0, 0.0);
-        const std::size_t step = std::size_t(1) << q;
-        for (std::size_t i = 0; i < psi_.size(); ++i) {
-            if (bit(i, q))
+        for (std::size_t i = 0; i < dim_; ++i) {
+            if (trit(i, q) != 0)
                 continue;
-            cd a = psi_[i], b = psi_[i | step];
+            cd a = psi_[i], b = psi_[i + s1];
             if (o.id == ObsId::PauliX)
                 acc += std::conj(a) * b + std::conj(b) * a;
-            else // PauliY: |0><1| -i, |1><0| +i
+            else // PauliY
                 acc += std::conj(a) * (cd(0, -1) * b) + std::conj(b) * (cd(0, 1) * a);
         }
         return acc.real();

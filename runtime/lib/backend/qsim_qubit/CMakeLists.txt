@@ -15,4 +15,10 @@ target_include_directories(rtd_qsim_qubit
     ${backend_utils_includes}
 )
 
+# OpenMP-parallelize the 3^N qutrit statevector kernels (optional; serial fallback).
+find_package(OpenMP QUIET)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(rtd_qsim_qubit PRIVATE OpenMP::OpenMP_CXX)
+endif()
+
 set_property(TARGET rtd_qsim_qubit PROPERTY POSITION_INDEPENDENT_CODE ON)

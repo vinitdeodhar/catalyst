@@ -53,6 +53,7 @@ void __catalyst__qis__SetState(MemRefT_CplxT_double_1d *, uint64_t, ...);
 void __catalyst__qis__SetBasisState(MemRefT_int8_1d *, uint64_t, ...);
 void __catalyst__qis__Identity(const Modifiers *, int64_t, /* qubits */...);
 void __catalyst__qis__PauliX(QUBIT *, const Modifiers *);
+void __catalyst__qis__PurlResetMultilevel(QUBIT *, const Modifiers *);
 void __catalyst__qis__PauliY(QUBIT *, const Modifiers *);
 void __catalyst__qis__PauliZ(QUBIT *, const Modifiers *);
 void __catalyst__qis__Hadamard(QUBIT *, const Modifiers *);
