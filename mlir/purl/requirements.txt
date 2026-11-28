@@ -1,0 +1,14 @@
+# Python dependencies for the Purl evaluation suites (mlir/purl).
+#
+# REPO RULE: every new Python package a Purl tool needs must be listed here (or in the
+# appropriate requirements.txt) -- never installed ad hoc. Install with:
+#   pip install -r mlir/purl/requirements.txt
+#
+# PennyLane + Catalyst themselves come from the top-level Catalyst install.
+
+# Track B-Sim Clifford-twin executor (sim/stim_qutrit_executor.py): 64-512 qubit
+# stabilizer simulation for Suite B.
+stim>=1.14
+
+# numeric support for the eval harnesses / simulators
+numpy>2.0.0

@@ -1,0 +1,13 @@
+family_id,N,backend,arm,stabilizer_expval_rmse,p50_coherent_depth_us,p99_coherent_depth_us,max_coherent_depth_us,wall_sim_time_s
+B1,64,heron_twin,unbounded,0.02,8.8,59.4,66.0,0.37
+B1,64,heron_twin,purl,0.02,8.8,55.0,55.0,0.36
+B1,256,heron_twin,unbounded,0.02667,8.8,59.4,66.0,0.69
+B1,256,heron_twin,purl,0.02667,8.8,59.4,66.0,0.75
+B3,64,heron_twin,unbounded,0.02,8.8,59.4,66.0,0.78
+B3,64,heron_twin,purl,0.02,8.8,55.0,55.0,0.29
+B3,256,heron_twin,unbounded,0.02667,8.8,59.4,66.0,0.76
+B3,256,heron_twin,purl,0.02667,8.8,59.4,66.0,0.62
+B5,64,heron_twin,unbounded,0.02,8.8,59.4,66.0,0.37
+B5,64,heron_twin,purl,0.02,8.8,59.4,66.0,0.3
+B5,256,heron_twin,unbounded,0.02667,8.8,59.4,66.0,0.67
+B5,256,heron_twin,purl,0.02667,8.8,59.4,66.0,0.64
