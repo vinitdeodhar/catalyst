@@ -1,0 +1,12 @@
+bench_id,knob,value,decision,rmse_unbounded,rmse_purl,migrate_gain
+A7,p_leak,0.0,NONE,0.00024,0.00024,0.0
+A7,p_leak,0.0001,NONE,0.01991,0.01991,0.0
+A7,p_leak,0.0005,migrate,0.01991,0.02234,-0.00243
+A7,p_leak,0.001,migrate,0.02229,0.02402,-0.00174
+A7,p_leak,0.003,migrate,0.04848,0.02229,0.02619
+A7,p_leak,0.005,migrate,0.07011,0.03482,0.03529
+A6,heating_eta,0.0,migrate,0.19044,0.19817,-0.00773
+A6,heating_eta,0.0001,migrate,0.23321,0.15474,0.07847
+A6,heating_eta,0.0003,migrate,0.2166,0.25015,-0.03355
+A6,heating_eta,0.0006,migrate,0.25793,0.30689,-0.04897
+A6,heating_eta,0.001,migrate,0.33362,0.26465,0.06897

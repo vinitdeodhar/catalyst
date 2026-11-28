@@ -2,7 +2,7 @@
 eval/programs.py -- the benchmarks AS Catalyst @qjit programs.
 
 Each builder returns a @qjit callable compiled with BOTH Purl passes in the pipeline
-(@purl selects the strategy, @purl_lower_qcut lowers the cut) running on the noisy
+(@purl selects the strategy, @purl_lower_renew lowers the cut) running on the noisy
 QSimDevice (the qsim runtime device fed the shared calibration). The eval driver
 (run_all.py) executes these uniformly -- one path for every benchmark: compile, then
 average the returned expval over shots/seeds. No per-benchmark execution logic; the
@@ -18,7 +18,7 @@ import math
 import numpy as np
 import pennylane as qml
 from catalyst import qjit, while_loop, measure, cond
-from catalyst.passes import purl, purl_lower_qcut
+from catalyst.passes import purl, purl_lower_renew
 
 from eval.qsim_device import QSimDevice
 
@@ -41,7 +41,7 @@ def _build(qnode_fn, ideal, seed, keep, purl_on, calib, p):
     fn = qnode_fn
     if purl_on:
         fn = purl(calib=calib, p=p, shots=6000)(fn)
-        fn = purl_lower_qcut(fn)
+        fn = purl_lower_renew(fn)
     return qjit(fn, seed=seed, keep_intermediate=keep), ideal
 
 

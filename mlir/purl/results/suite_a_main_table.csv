@@ -1,0 +1,17 @@
+bench_id,backend,s1,s2,arm,chosen_mode,chosen_C,f_pred,f_sim,abs_delta_f,rmse_sim,mean,p50_depth,p99_depth,pass_time_ms
+A1,ibm_eagle_r3_127q,true,clifford,unbounded,unbounded,-,-,1.0539,-,0.0283,0.5269,-,-,-
+A1,ibm_eagle_r3_127q,true,clifford,eager_c1,eager_c1,-,-,1.0539,-,0.0283,0.5269,-,-,-
+A1,ibm_eagle_r3_127q,true,clifford,fixed_c5,fixed_c5,-,-,1.0084,-,0.00479,0.5042,-,-,-
+A1,ibm_eagle_r3_127q,true,clifford,purl,refresh,7,0.9543,1.0363,0.082,0.01815,0.5182,18,18,326.0
+A2,ibm_eagle_r3_127q,true,commuting_gen,unbounded,unbounded,-,-,0.9333,-,0.0718,0.9333,-,-,-
+A2,ibm_eagle_r3_127q,true,commuting_gen,eager_c1,eager_c1,-,-,0.9933,-,0.00667,0.9933,-,-,-
+A2,ibm_eagle_r3_127q,true,commuting_gen,fixed_c5,fixed_c5,-,-,0.9867,-,0.01491,0.9867,-,-,-
+A2,ibm_eagle_r3_127q,true,commuting_gen,purl,refresh,3,0.9419,0.9833,0.0414,0.01944,0.9833,6,6,229.1
+A4,ibm_eagle_r3_127q,true,false,unbounded,unbounded,-,-,0.9917,-,0.01399,0.7012,-,-,-
+A4,ibm_eagle_r3_127q,true,false,eager_c1,eager_c1,-,-,0.9917,-,0.01399,0.7012,-,-,-
+A4,ibm_eagle_r3_127q,true,false,fixed_c5,fixed_c5,-,-,0.9917,-,0.01399,0.7012,-,-,-
+A4,ibm_eagle_r3_127q,true,false,purl,NONE,0,0.9844,0.9917,0.0073,0.01399,0.7012,2,2,237.2
+A9,ibm_eagle_r3_127q,true,false,unbounded,unbounded,-,-,0.9667,-,0.03887,0.9667,-,-,-
+A9,ibm_eagle_r3_127q,true,false,eager_c1,eager_c1,-,-,0.9667,-,0.03887,0.9667,-,-,-
+A9,ibm_eagle_r3_127q,true,false,fixed_c5,fixed_c5,-,-,0.9667,-,0.03887,0.9667,-,-,-
+A9,ibm_eagle_r3_127q,true,false,purl,NONE,0,-,0.9667,-,0.03887,0.9667,2,2,228.5

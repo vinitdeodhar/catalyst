@@ -7,7 +7,7 @@ delivered-state fidelity that unbounded holding loses to decoherence.
 
 Purl has two halves that share **one real-hardware calibration JSON**:
 
-1. **An MLIR compiler pass** (`--purl` + `--purl-lower-qcut`) in the Catalyst tree
+1. **An MLIR compiler pass** (`--purl` + `--purl-lower-renew`) in the Catalyst tree
    that classifies the loop, proves the carried state, selects a **cut strategy**, and
    rewrites the loop (via an abstract `purl.renew` op, or a direct SWAP for migrate).
 2. **A pure-NumPy noise simulator + eval harness** (this directory) that measures
@@ -28,7 +28,7 @@ The full design is in [`doc/specs/PURL_SPEC.md`](../../doc/specs/PURL_SPEC.md).
 doc/specs/PURL_SPEC.md              # the specification
 mlir/include/Purl/ , mlir/lib/Purl/ # the Purl dialect + the two passes (C++)
 mlir/test/Quantum/Purl/             # FileCheck / lit tests
-frontend/catalyst/passes/           # the @qjit decorators (purl, purl_lower_qcut)
+frontend/catalyst/passes/           # the @qjit decorators (purl, purl_lower_renew)
 mlir/purl/                          # THIS package — simulator + benchmarks + eval
   sim/        qsim.py knit_runtime.py fast_target.py ibm_dataset.py validate.py
   benchmarks/ rus_rx_ibm.py rus_lowp.py rus_chain.py            # RUS family
@@ -89,13 +89,13 @@ rebuild `catalyst-cli` after any pass change.
 ### 3a. On MLIR directly (`quantum-opt`)
 
 `--purl` runs the analysis + rewrite (refresh/knit emit `purl.renew`; migrate emits a
-SWAP directly); `--purl-lower-qcut` expands `purl.renew` into concrete ops. Run them
+SWAP directly); `--purl-lower-renew` expands `purl.renew` into concrete ops. Run them
 in sequence:
 
 ```bash
 mlir/build/bin/quantum-opt \
   --purl="calib=ibm_eagle_r3.json p=0.1 shots=20000 carry-qubit=0" \
-  --purl-lower-qcut  program.mlir
+  --purl-lower-renew  program.mlir
 ```
 
 Use `--purl="... analyze-only=true"` to emit the `purl.*` analysis attributes
@@ -114,10 +114,10 @@ Apply the passes as QNode decorators (order matters — analysis then lowering):
 ```python
 import pennylane as qml
 from catalyst import qjit, while_loop, measure
-from catalyst.passes import purl, purl_lower_qcut
+from catalyst.passes import purl, purl_lower_renew
 
 @qjit
-@purl_lower_qcut
+@purl_lower_renew
 @purl(calib="ibm_eagle_r3.json", p=0.1, shots=20000)
 @qml.qnode(qml.device("lightning.qubit", wires=2))
 def rus():
