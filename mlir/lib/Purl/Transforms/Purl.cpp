@@ -2137,6 +2137,11 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
                 // simulated depth (median ~1, heavy tail) where the geometric mean would
                 // over-predict decay (Jensen).
                 double Fi = predictFidelity(1.0, c, B, n1qCarry, n2qCarry, eqW);
+                // CNOT-sandwich ancilla propagation: within each sandwich the depol on the
+                // shared control between the two CNOTs propagates to the target (an extra
+                // <Z> flip the carry-local count misses), (1 - 8/15 p2) per sandwich.
+                if (cnotSandwiches > 0)
+                    Fi *= std::pow(1.0 - (8.0 / 15.0) * c.p2, cnotSandwiches);
                 double q = walkBias, pUp = 1.0 - walkBias;
                 double disc = 1.0 - 4.0 * pUp * q * Fi * Fi;
                 Fu = (disc > 0.0 && pUp > 0.0 && Fi > 0.0)
@@ -2153,12 +2158,25 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
             // <Z> off 0 so the Z-readout fidelity falls below 1. Apply the idle-T1 factor
             // exp(-D * nro * readout / T1) (the simulator damps spectators only over readout
             // windows). Scoped to held carries so gated/polar carries are untouched.
-            if (n1qCarry == 0 && n2qCarry == 0 && std::abs(carryIdealZ) < 0.1 &&
-                !std::isinf(c.T1) && c.T1 > 0 && bs.nro > 0) {
-                double nroReadout = (double)bs.nro * c.readout;
-                double Du = 1.0 / std::max(pSuccessEff, 1e-9); // mean unbounded depth E[k]
-                Fu *= std::exp(-Du * nroReadout / c.T1);
-                Fb *= std::exp(-(double)Cb * nroReadout / c.T1);
+            if (n1qCarry == 0 && n2qCarry == 0 && bs.nro > 0) {
+                if (std::abs(carryIdealZ) < 0.1 && !std::isinf(c.T1) && c.T1 > 0) {
+                    // Mixed / entangled held carry (ideal <Z> ~ 0, e.g. A5): T1 drifts its
+                    // <Z> off 0 during the body's measurement idle -> fidelity below 1.
+                    double nroReadout = (double)bs.nro * c.readout;
+                    double Du = 1.0 / std::max(pSuccessEff, 1e-9); // mean unbounded depth
+                    Fu *= std::exp(-Du * nroReadout / c.T1);
+                    Fb *= std::exp(-(double)Cb * nroReadout / c.T1);
+                }
+                else {
+                    // Polar held carry (ideal <Z> away from 0, e.g. A1/A8 magic state): the
+                    // gate model leaves f_pred at 1.0, but the final projective Z-readout
+                    // flips the measured <Z> with prob p_ro, so the delivered Z-retention
+                    // fidelity picks up the (1 - 2 p_ro) readout factor -- visible on
+                    // high-readout backends (neutral atom). Gated carries already absorb
+                    // this via their gate decay, so it is scoped to HELD carries.
+                    Fu *= (1.0 - 2.0 * c.p_ro);
+                    Fb *= (1.0 - 2.0 * c.p_ro);
+                }
             }
             // pred_fidelity is the delivered carry fidelity over the depth the program
             // ACTUALLY runs, so it is comparable to the simulated full-run f_sim: when a

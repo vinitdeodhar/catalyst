@@ -71,6 +71,13 @@ def PurlPass : Pass<"purl"> {
             "e.g. A5's half-Bell) relaxes under T1 toward |0> and its Z-readout fidelity "
             "falls below 1. When |ideal <Z>| is small and the carry is held, f_pred applies "
             "the idle-T1 factor exp(-D*nro*readout/T1) so it is not stuck at 1.0.">,
+        Option<"cnotSandwiches", "cnot-sandwiches", "int", /*default=*/"0",
+            "Number of CNOT 'sandwiches' per iteration on the carried wire (a CNOT pair "
+            "sharing a control with gates between, e.g. A6's qwalk coupling). Within a "
+            "sandwich the depolarizing error on the shared control between the two CNOTs "
+            "propagates to the target via the second CNOT -- an extra carry <Z> flip the "
+            "carry-local gate count misses. Each sandwich multiplies the per-iteration "
+            "fidelity by (1 - 8/15 p2) (the control X/Y marginal of the 2q depolarizer).">,
         Option<"walkBias", "walk-bias", "double", /*default=*/"0.0",
             "First-passage down-step probability q of a hitting-time WALK carry (spec A6 "
             "qwalk): the loop depth is the walk's first-passage time from pos=1 to 0, NOT "

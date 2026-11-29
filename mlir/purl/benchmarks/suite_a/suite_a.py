@@ -60,9 +60,11 @@ def _build(qnode_fn, ideal, seed, keep, purl_on, calib, p, meta, binary_reset=No
         eqw = float(meta.get("eqw", 0.0))
         enc = bool(meta.get("encoded", False))
         wbias = float(meta.get("walk_bias", 0.0))
+        nsand = int(meta.get("cnot_sandwiches", 0))
         # the benchmark's ideal expval IS the carry's ideal <Z> (Z-basis readout)
         fn = purl(calib=calib, p=p, shots=6000, C=ARM_C, encoded=enc,
-                  equatorial_weight=eqw, walk_bias=wbias, carry_ideal_z=ideal)(fn)
+                  equatorial_weight=eqw, walk_bias=wbias, carry_ideal_z=ideal,
+                  cnot_sandwiches=nsand)(fn)
         # binary-reset ablation (spec §1.3): naive measure+conditional-X reset that
         # cannot clear |2> leakage (vs the honest multilevel purge).
         fn = purl_lower_renew(fn, legacy_binary_reset=True) if binary_reset \
@@ -232,8 +234,10 @@ def A6(lam=1.0, seed=0, shots=1500, p=0.08, calib=CALIB_EAGLE, keep=False, purl_
 
     # hitting-time walk: f_pred uses the biased-walk first-passage PGF (down-prob 0.54)
     # instead of the geometric trip mean, to match the fat-tailed simulated depth.
+    # 3 CNOT sandwiches per iteration (CNOT(1,0) T(1) CNOT(1,0) x3): control-error
+    # propagation adds a per-sandwich carry <Z> flip (spec: cnot-sandwiches).
     meta = dict(loop_kind="carry", s1=True, s2="false", decision="migrate|none",
-                walk_bias=0.54)
+                walk_bias=0.54, cnot_sandwiches=3)
     return _build(f, math.cos(0.4), seed, keep, purl_on, calib, p, meta)
 
 
