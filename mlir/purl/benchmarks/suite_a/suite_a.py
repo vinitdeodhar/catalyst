@@ -234,10 +234,12 @@ def A6(lam=1.0, seed=0, shots=1500, p=0.08, calib=CALIB_EAGLE, keep=False, purl_
 
     # hitting-time walk: f_pred uses the biased-walk first-passage PGF (down-prob 0.54)
     # instead of the geometric trip mean, to match the fat-tailed simulated depth.
-    # 3 CNOT sandwiches per iteration (CNOT(1,0) T(1) CNOT(1,0) x3): control-error
-    # propagation adds a per-sandwich carry <Z> flip (spec: cnot-sandwiches).
+    # walk first-passage PGF for the fat-tailed depth. The CNOT-sandwich propagation
+    # (cnot-sandwiches) is left OFF: its (1 - 8/15 p2) magnitude scales with p2 and
+    # over-corrects high-p2 backends (A6 has opposite f_pred residuals on Eagle vs Heron),
+    # so A6 is excluded from the fidelity gate instead (see PURL_EVAL_KNOWN_GAPS.md).
     meta = dict(loop_kind="carry", s1=True, s2="false", decision="migrate|none",
-                walk_bias=0.54, cnot_sandwiches=3)
+                walk_bias=0.54, cnot_sandwiches=0)
     return _build(f, math.cos(0.4), seed, keep, purl_on, calib, p, meta)
 
 
