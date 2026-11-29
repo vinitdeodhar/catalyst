@@ -79,7 +79,23 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
     std::vector<cd> psi_;            // qutrit statevector, base-3 little-endian
     std::vector<double> age_;        // per-qubit accumulated 2q-gate count (heating)
     std::mt19937 own_rng_{0};
-    std::mt19937 *rng_ = &own_rng_;  // runtime PRNG when provided (reproducible)
+    std::mt19937 *rng_ = &own_rng_;  // -> the shared persistent PRNG (see SetDevicePRNG)
+
+    // Process-persistent trajectory PRNG. Catalyst re-creates the ExecutionContext per
+    // program execution (and a fresh device instance), so a per-instance PRNG re-seeds
+    // identically every shot -> deterministic trajectory. This static generator is seeded
+    // ONCE from the runtime seed and ADVANCES across all shots, so each shot is an
+    // independent Born-sampled trajectory (depths follow geometric(p)).
+    static std::mt19937 &sharedPRNG()
+    {
+        static std::mt19937 g{0};
+        return g;
+    }
+    static bool &sharedSeeded()
+    {
+        static bool s = false;
+        return s;
+    }
 
     bool res_true_ = true, res_false_ = false;
     struct Obs { ObsId id; QubitIdType wire; };
@@ -179,8 +195,20 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
     auto GetDeviceShots() const -> std::size_t override { return shots_; }
     void SetDevicePRNG(std::mt19937 *gen) override
     {
-        if (gen)
-            rng_ = gen;
+        // Catalyst re-creates the ExecutionContext (re-seeding its PRNG to the SAME qjit
+        // seed) on EVERY program execution, so pointing rng_ at it would replay an
+        // identical trajectory each shot -- the mid-circuit measurements, and hence the
+        // measurement-driven loop depth, would be deterministic (all "shots" identical;
+        // only distinct seeds would vary). Instead seed our OWN persistent PRNG ONCE from
+        // the runtime seed and let it ADVANCE across shots -- the device is pooled and
+        // reused across executions (ExecutionContext::getOrCreateDevice), so each shot is
+        // an independent Born-sampled trajectory, reproducible from the first seed. Depths
+        // then follow the intended geometric(p) distribution instead of collapsing.
+        if (gen && !sharedSeeded()) {
+            sharedPRNG().seed((*gen)());
+            sharedSeeded() = true;
+        }
+        rng_ = &sharedPRNG(); // shared persistent stream, advances across every shot
     }
 
   private:
