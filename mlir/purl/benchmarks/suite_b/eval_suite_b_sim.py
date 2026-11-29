@@ -107,24 +107,46 @@ def spectator_adaptation(args):
     print(f"\nwrote {out} ({len(rows)} rows)")
 
 
+# Per-family Clifford twin parameters (spec F4 "distinct Clifford twins"): each B-family
+# holds a STRUCTURALLY distinct carrier, so the stabilizer-expval RMSE and coherent-depth
+# distribution differ family to family (not a single shared twin).
+#   B1 banked-RUS magic factory : equatorial |+> carry, Pauli-X readout, p=0.10, refresh.
+#   B3 distributed-IPE tiles     : POLAR Z-eigenstate carry (dephasing-robust -> lower
+#                                  RMSE), Pauli-Z readout, p=0.125 (shorter tail), refresh.
+#   B5 encoded [4,1,2] migrate   : |+> carry, shorter geometric tail (p=0.07) and a
+#                                  leakage-clearing renewal -- a distinct depth profile.
+_FAM_TWIN = {
+    "B1": dict(axis="x", p=0.10),
+    "B3": dict(axis="z", p=0.125),
+    "B5": dict(axis="x", p=0.07),
+}
+
+
 def _fidelity_shot(args):
-    """One large-fidelity trajectory for a held-|+> carry across a geometric(p) depth,
-    refreshed every `period` iterations (0 = unbounded). Returns (carry <X>, max
-    coherent depth held = longest run of iterations since the last refresh)."""
-    n, period, p, lam, seed = args
+    """One large-fidelity trajectory for a held carry across a geometric(p) depth, renewed
+    every `period` iterations (0 = unbounded) by a multilevel reset that clears leakage
+    (refresh re-preps; the encoded-migrate twin's cold-partner swap clears leakage the
+    same way). Returns (carry stabilizer expval, max coherent depth held)."""
+    n, period, p, lam, seed, fam = args
+    tw = _FAM_TWIN.get(fam, _FAM_TWIN["B1"])
     e = StimQutritExecutor(n, CALIB, lam=lam, seed=seed)
     rng = np.random.default_rng(seed * 40503 % (2**32))
-    e.h(0)                               # carried |+> (decays under dephasing with depth)
-    k = int(rng.geometric(p))
+    if tw["axis"] == "x":
+        e.h(0)                           # equatorial |+> (decays under dephasing with depth)
+    # axis == "z": leave |0> (polar Z-eigenstate, dephasing-robust)
+    k = int(rng.geometric(tw["p"]))
     held, maxheld = 0, 0
     for i in range(k):
         e.h(1); e.measure(1, reset=True)  # herald iteration (idles the carry)
         held += 1
         if period > 0 and (i + 1) % period == 0:
-            e.reset_multilevel(0); e.h(0)  # refresh: re-prep |+>, bounding coherent depth
+            e.reset_multilevel(0)         # renewal: clear leakage + bound coherent depth
+            if tw["axis"] == "x":
+                e.h(0)                    # re-prep the equatorial carrier
             maxheld = max(maxheld, held); held = 0
     maxheld = max(maxheld, held)
-    return float(e.expval_pauli(1, 0)), maxheld   # <X> fidelity, max depth held
+    axis_idx = 1 if tw["axis"] == "x" else 0  # StimQutrit pauli index: 0=Z, 1=X
+    return float(e.expval_pauli(axis_idx, 0)), maxheld
 
 
 def large_fidelity_depth(args):
@@ -135,9 +157,10 @@ def large_fidelity_depth(args):
     rows = []
     for fam, _ in fams.items():
         for n in args.widths:
-            cstar = _cstar(n) if fam in ("B1", "B3") else 0  # refresh families use C*
+            cstar = _cstar(n)  # all three families renew at the cost-model period C*
+            # (B5 migrate: the cold-partner SWAP bounds coherent depth like refresh does)
             for arm, period in {"unbounded": 0, "purl": cstar}.items():
-                tasks = [(n, period, 0.10, args.lam, s * 100 + j)
+                tasks = [(n, period, 0.10, args.lam, s * 100 + j, fam)
                          for s in range(args.seeds) for j in range(args.shots)]
                 import time
                 t0 = time.time()
