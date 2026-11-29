@@ -77,20 +77,25 @@ def _probe(builder, calib):
 
 
 def _run(builder, lam, shots, seeds, calib):
-    """Execute the compiled program shots x seeds times; return (mean, std, depths)."""
-    means, depths = [], []
-    for s in range(seeds):
-        f, ideal, _ = builder(lam=lam, seed=s, shots=shots, calib=calib)
-        import numpy as np
-        vals, ks = [], []
-        for _ in range(shots):
-            z, k = f()
-            vals.append(float(np.asarray(z).ravel()[0]))
-            ks.append(int(np.asarray(k).ravel()[0]))
-        means.append(statistics.mean(vals))
-        depths.extend(ks)
-    mean = statistics.mean(means)
-    std = statistics.pstdev(means) if len(means) > 1 else 0.0
+    """Execute the compiled program shots x seeds times; return (mean, std, ideal, depths).
+
+    Compile the qjit program ONCE (not once per seed): the device RNG advances per f()
+    call, so shots x seeds executions from a single compile are independent trajectories.
+    The seed-variance std is recovered by batching those executions into `seeds` groups --
+    identical statistics, but ~`seeds`x fewer @qjit compiles (the dominant cost)."""
+    import numpy as np
+    f, ideal, _ = builder(lam=lam, seed=0, shots=shots, calib=calib)  # compile ONCE
+    total = shots * max(seeds, 1)
+    vals, depths = [], []
+    for _ in range(total):
+        z, k = f()
+        vals.append(float(np.asarray(z).ravel()[0]))
+        depths.append(int(np.asarray(k).ravel()[0]))
+    # batch the executions into `seeds` groups for the variance estimate
+    batch_means = [statistics.mean(vals[i * shots:(i + 1) * shots])
+                   for i in range(max(seeds, 1))]
+    mean = statistics.mean(batch_means)
+    std = statistics.pstdev(batch_means) if len(batch_means) > 1 else 0.0
     return mean, std, ideal, depths
 
 
@@ -349,12 +354,15 @@ def main():
         print(f"{bid:4} mode={dec['mode']:7} C={dec['C']:>2} s1={dec['s1']:5} "
               f"s2={dec['s2']:12} f_pred={f_pred if f_pred is None else round(f_pred,3)} "
               f"f_sim={round(f_sim,3)} |df|={g} "
-              f"rmse(unb/purl)={armvals['unbounded']['rmse']:.3f}/{pd['rmse']:.3f}")
-
-    with open(args.out, "w", newline="") as fh:
+              f"rmse(unb/purl)={armvals['unbounded']['rmse']:.3f}/{pd['rmse']:.3f}",
+              flush=True)
+      # incremental write after each backend so a kill mid-sweep keeps completed ones
+      with open(args.out, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
         w.writeheader()
         w.writerows(rows)
+      print(f"  [{backend} done -> {len(rows)} rows written]", flush=True)
+
     print(f"\nwrote {args.out} ({len(rows)} rows)")
     if gate_total:
         print(f"acceptance gate |f_pred - f_sim| <= 0.02 (Purl arm): "
