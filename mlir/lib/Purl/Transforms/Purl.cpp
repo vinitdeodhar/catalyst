@@ -2169,6 +2169,14 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
                 Fu *= std::exp(-Du * nroReadout / c.T1);
                 Fb *= std::exp(-(double)Cb * nroReadout / c.T1);
             }
+            // Refresh re-prepares the carried state from |0> via its prep sequence every
+            // cut, so the DELIVERED (bounded) fidelity carries that re-prep's own gate
+            // error -- which a held carry (0 body gates) otherwise misses, leaving Fb=1.0.
+            // The re-prepped magic state (A1/A8, H T H T H) picks up ~n_prep*(4/3 p1) of
+            // <Z> depol, visible on high-1q-error backends (neutral atom). Charge the
+            // prep's single-qubit gates on the refresh (bounded) arm.
+            if (strat == CutStrategy::Refresh && prep.ok && !prep.gates.empty())
+                Fb *= std::pow(1.0 - (4.0 / 3.0) * c.p1, (double)prep.gates.size());
             // pred_fidelity is the delivered carry fidelity over the depth the program
             // ACTUALLY runs, so it is comparable to the simulated full-run f_sim: when a
             // cut fires it is the bounded (per-window, renewed) depth Fb; when NONE fires
