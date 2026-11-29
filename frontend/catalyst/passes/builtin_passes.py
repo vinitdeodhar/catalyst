@@ -160,6 +160,8 @@ def purl_setup_inputs(
     C: int = 0,
     f: float = 0.05,
     depth: int = 0,
+    encoded: bool = False,
+    equatorial_weight: float = 1.0,
 ):
     """
     Specify that the ``--purl`` MLIR compiler pass should be applied to the
@@ -185,6 +187,15 @@ def purl_setup_inputs(
         f (float): Coherence-budget fraction for ``C_max``.
         depth (int): Report ``purl.fidelity_at_depth`` at this runtime depth in
             iterations (``0`` = off).
+        encoded (bool): The carried wire is an error-DETECTED logical patch (spec
+            F2.4); a migrate swap clears its per-gate leakage. When ``False``
+            (unencoded), memoryless base leakage is not cleared by a swap, so
+            migrate only pays off against reset-clearable heating.
+        equatorial_weight (float): The carried state's Bloch equatorial weight
+            ``w = x^2 + y^2`` in ``[0, 1]`` (spec F2). ``1.0`` = equatorial
+            ``|+>`` (full dephasing); ``0.0`` = polar ``|0>/|1>``
+            (dephasing-robust). Set to the benchmark's ideal state so
+            ``purl.pred_fidelity`` is the true STATE fidelity.
 
     Returns:
         :class:`QNode <pennylane.QNode>`
@@ -205,6 +216,8 @@ def purl_setup_inputs(
         "C": C,
         "f": f,
         "depth": depth,
+        "encoded": encoded,
+        "equatorial_weight": equatorial_weight,
     }
 
 

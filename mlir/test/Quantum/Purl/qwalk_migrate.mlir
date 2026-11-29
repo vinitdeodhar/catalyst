@@ -4,7 +4,7 @@
 // T is NON-Clifford, so the known-state proof returns UNKNOWN -> refresh unsound. On
 // a coupling-map calib with a cheap partner edge, the cost model selects MIGRATE
 // (gamma=1, no variance floor) and rewrites with a partner qubit + three-CNOT SWAP.
-// RUN: quantum-opt --purl="calib=%S/migrate_calib.json p=0.5 shots=200000 carry-qubit=0" --purl-lower-renew %s | FileCheck %s
+// RUN: quantum-opt --purl="calib=%S/migrate_calib.json p=0.5 shots=200000 carry-qubit=0 encoded=true" --purl-lower-renew %s | FileCheck %s
 
 // CHECK-LABEL: func.func @qwalk
 // held non-Clifford reference prep survives before the loop

@@ -59,6 +59,16 @@ def PurlPass : Pass<"purl"> {
             "Physical qubit index the carried wire maps to (placement input).">,
         Option<"depth", "depth", "int", /*default=*/"0",
             "Report purl.fidelity_at_depth at this runtime depth D in iterations (0 = off).">,
+        Option<"encoded", "encoded", "bool", /*default=*/"false",
+            "The carried wire is an error-DETECTED logical patch (spec F2.4, e.g. the "
+            "[4,1,2] code in A7/B5): a migrate swap clears its per-gate leakage. When "
+            "false (unencoded), memoryless base leakage is NOT cleared by a swap -- "
+            "migrate then only pays off against reset-clearable heating (heating_eta).">,
+        Option<"equatorialWeight", "equatorial-weight", "double", /*default=*/"1.0",
+            "Carried state's Bloch equatorial weight w = x^2 + y^2 in [0,1] (spec F2): "
+            "1.0 = equatorial |+> (full dephasing), 0.0 = polar |0>/|1> "
+            "(dephasing-robust). Benchmarks pass their ideal state's w so pred_fidelity "
+            "is the true STATE fidelity.">,
         Option<"globalTableau", "global-tableau", "bool", /*default=*/"false",
             "Instrumentation baseline (spec §4.1): certify S2 by tracking the WHOLE "
             "register stabilizer tableau (naive O(N^2)) instead of the slice-local "

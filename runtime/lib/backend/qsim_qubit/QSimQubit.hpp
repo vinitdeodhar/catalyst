@@ -505,6 +505,11 @@ class QSimQubit final : public Catalyst::Runtime::QuantumDevice {
         // The honest multilevel reset: unconditionally purge |2>->|1>->|0> and clear
         // the heating age. Emitted by --purl-lower-renew for refresh/migrate resets.
         if (name == "PurlResetMultilevel") {
+            // the multilevel purge (reset + feedback) stalls all live spectator wires,
+            // which accrue T1/T2 idle decoherence during it (spec F2.2) -- so an
+            // aggressive renewal period (Eager-C1) pays the whole-program spectator
+            // penalty the cost model charges.
+            idleOthers({w[0]}, readout_ + tau_);
             resetMultilevel(w[0]);
             return;
         }

@@ -47,7 +47,15 @@ ARM_C = 0
 def _build(qnode_fn, ideal, seed, keep, purl_on, calib, p, meta):
     fn = qnode_fn
     if purl_on:
-        fn = purl(calib=calib, p=p, shots=6000, C=ARM_C)(fn)
+        # Every Suite-A benchmark reads its carry in the Pauli-Z basis, and dephasing
+        # preserves <Z>; so the dephasing-visible equatorial weight of a Z-readout is 0
+        # (f_pred(eqw=0) is the Z-retention fidelity the qutrit simulator measures).
+        # encoded flags the carry as an error-DETECTED patch (A7 [4,1,2] stand-in), where
+        # a migrate swap clears per-gate leakage (spec F2.4).
+        eqw = float(meta.get("eqw", 0.0))
+        enc = bool(meta.get("encoded", False))
+        fn = purl(calib=calib, p=p, shots=6000, C=ARM_C,
+                  encoded=enc, equatorial_weight=eqw)(fn)
         fn = purl_lower_renew(fn)
     return qjit(fn, seed=seed, keep_intermediate=keep), ideal, meta
 
@@ -234,7 +242,10 @@ def A7(lam=1.0, seed=0, shots=1500, p=0.10, calib=CALIB_EAGLE, keep=False, purl_
         _, k = loop(True, 0)
         return qml.expval(qml.PauliZ(0)), k
 
-    meta = dict(loop_kind="carry", s1=True, s2="false", decision="migrate|none")
+    # encoded [4,1,2] patch stand-in: a migrate swap clears its per-gate leakage (F2.4),
+    # so migrate pays off on transmon calibs even with heating_eta=0.
+    meta = dict(loop_kind="carry", s1=True, s2="false", decision="migrate|none",
+                encoded=True)
     return _build(f, math.cos(0.3), seed, keep, purl_on, calib, p, meta)
 
 

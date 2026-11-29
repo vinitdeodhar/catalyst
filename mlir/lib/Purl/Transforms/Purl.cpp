@@ -972,20 +972,32 @@ static void countCarriedGates(Value carriedArg, int &n1q, int &n2q)
     }
 }
 
-//   rho  = exp(-(B+tau)/T2) (1-e1q)^n1q (1-e2q)^n2q (1-leak)^n2q   // per iteration
-//   F(D) = rho^D
-// Idle decay uses exp(-t/T2) ONLY -- 1/T2 already contains 1/(2 T1), so a separate
-// exp(-t/T1) factor would double-count (spec 3.6 / 4.2 enforces T2 <= 2 T1).
-static double predictFidelity(double D, const Calib &c, double Bsec, int n1q,
-                              int n2q)
+// STATE fidelity F(D) = <psi_ideal|rho(D)|psi_ideal> in [0,1] of the carried wire held
+// for coherent depth D (spec F1/F2). Dephasing (T2) only damps the EQUATORIAL component
+// of the Bloch vector, so for a state with equatorial weight eqW in [0,1]:
+//   F_deph(t) = 1 - eqW * (1 - exp(-t/T2)) / 2
+// (eqW=1 equatorial |+>  -> (1+exp(-t/T2))/2;  eqW=0 polar |0>/|1> -> 1, dephasing-robust
+//  -- which is why commuting_gen / Z-eigenstate carries are dephasing-insensitive).
+// Gate depolarizing + per-2q leakage reduce the witness fidelity per iteration and
+// compound over the depth. 1/T2 already contains 1/(2 T1) (T2 <= 2 T1), so no separate
+// exp(-t/T1) factor. Matches the qutrit simulator's Pauli-twirled channel to within the
+// F2.1 1-iteration tolerance.
+static double predictFidelity(double D, const Calib &c, double Bsec, int n1q, int n2q,
+                              double eqW)
 {
     double tidle = D * (Bsec + c.tau);
     double F = 1.0;
-    if (!std::isinf(c.T2))
-        F *= std::exp(-tidle / c.T2); // coherence loss over the held DURATION
-    F *= std::pow(1.0 - c.p1, D * n1q); // gate + leakage error over the held gate COUNT
-    F *= std::pow(1.0 - c.p2, D * n2q);
-    F *= std::pow(1.0 - c.p_leak, D * n2q); // leakage per 2q gate (spec 4.1)
+    if (!std::isinf(c.T2) && eqW > 0.0)
+        F *= 1.0 - eqW * (1.0 - std::exp(-tidle / c.T2)) / 2.0; // dephasing state fidelity
+    // <Z>-retention under the qutrit simulator's stochastic uniform-Pauli depolarizer
+    // (f_sim measures <Z>/z0, the signed retained fraction). A uniform 1q Pauli flips Z
+    // with mean sign -1/3, so <Z> *= (1 - 4/3 p1) per 1q gate; for one operand of a 2q
+    // gate the marginal over the 15 non-identity 2q Paulis has mean sign -1/15, so
+    // <Z> *= (1 - 16/15 p2) per carry-touched 2q gate. Leakage to |2> reads <Z>=0
+    // (out of the computational subspace), damping by (1 - p_leak) per 2q gate.
+    F *= std::pow(1.0 - (4.0 / 3.0) * c.p1, D * n1q);
+    F *= std::pow(1.0 - (16.0 / 15.0) * c.p2, D * n2q);
+    F *= std::pow(1.0 - c.p_leak, D * n2q);
     return F;
 }
 
@@ -993,13 +1005,13 @@ static double predictFidelity(double D, const Calib &c, double Bsec, int n1q,
 // delivered coherent depth is k iterations. Bounded/refresh at C: the delivered
 // coherent depth is ((k-1) mod C) + 1 (reset every C).
 static double meanFidelity(const Calib &c, double Bsec, int n1q, int n2q,
-                           double p, int C /* 0 = unbounded */)
+                           double p, int C /* 0 = unbounded */, double eqW)
 {
     double s = 0.0, w;
     for (int k = 1; k <= 200000; ++k) {
         w = p * std::pow(1.0 - p, k - 1);
         int age = C > 0 ? ((k - 1) % C) + 1 : k;
-        s += w * predictFidelity((double)age, c, Bsec, n1q, n2q);
+        s += w * predictFidelity((double)age, c, Bsec, n1q, n2q, eqW);
         if (w < 1e-14 && k > 8)
             break;
     }
@@ -1033,8 +1045,10 @@ static EpsRates epsFromCalib(const Calib &c, double Bsec, const BodyStats &bs)
     e.t = idle + bs.n1q * c.p1 + bs.n2q * c.p2 + bs.nro * c.p_meas;
     // non-transportable: leakage per 2q gate and per readout
     e.nt = bs.n2q * c.p_leak + bs.nro * c.p_leak_ro;
-    // cut overhead: a readout + a state preparation
-    e.cut = c.p_ro + c.p_prep;
+    // refresh cut overhead (spec F2): an unconditional multilevel reset + state prep.
+    // The multilevel purge is NOT a projective readout, so readout_err is NOT charged
+    // -- only the reset/prep infidelity p_prep (charged on the final renewal epoch).
+    e.cut = c.p_prep;
     return e;
 }
 
@@ -1060,15 +1074,18 @@ static double rmse(double bias, double stat) { return std::hypot(bias, stat); }
 static Predicted selectStrategy(double p, const EpsRates &e, const Window &win,
                                 bool tier1, int shots, double sigma0,
                                 double margin, int forceC, const Calib &c,
-                                int nSpec, int n2q, bool hasPair = false,
+                                int nSpec, int n2q, bool encoded, bool hasPair = false,
                                 double epsMig = 0.0)
 {
     Predicted r;
     double Ek = 1.0 / p;
     double statBase = sigma0 / std::sqrt((double)std::max(shots, 1));
+    // heating leak increment per iteration (neutral-atom carrier aging, heating_eta per
+    // 2q gate); accumulates with coherent depth and is cleared on a cold-partner swap.
+    double hRate = c.heating_eta * (double)n2q;
 
-    // NONE
-    r.none = rmse(e.all() * Ek, statBase);
+    // NONE: base leakage + heating both compound over the full carried depth Ek.
+    r.none = rmse(e.all() * Ek + hRate * Ek, statBase);
 
     auto ecuts = [&](int C) {
         double q = std::pow(1.0 - p, C);
@@ -1124,12 +1141,16 @@ static Predicted selectStrategy(double p, const EpsRates &e, const Window &win,
         int hi = forceC > 0 ? forceC : std::max(1, win.cMax);
         for (int C = lo; C <= hi; ++C) {
             double swapPerIter = epsMig / (double)C; // amortized transportable swap cost
-            // Non-transportable leakage AND neutral-atom heating (heating_eta per 2Q
-            // gate) both accumulate on the carrier and are cleared on the cold-partner
-            // swap, so both window to sbar(p,C). The swap clears FUTURE leakage only --
-            // no retroactive recovery of the state's accumulated leakage (spec §1.3).
-            double heating = c.heating_eta * (double)n2q * sbar(p, C);
-            double bias = (e.t + swapPerIter) * Ek + e.nt * sbar(p, C) + heating;
+            double sb = sbar(p, C);
+            // Base per-2q leakage is MEMORYLESS: a cold-partner swap does NOT clear it on
+            // an UNENCODED carrier (a fresh carrier leaks at the same rate), so it still
+            // compounds over Ek. Only on an error-DETECTED logical patch (encoded) does
+            // the swap clear per-gate leakage, windowing it to sbar. Reset-clearable
+            // HEATING (carrier aging) always windows to sbar. The swap clears FUTURE
+            // leakage only -- no retroactive recovery (spec F2.4).
+            double leakTerm = encoded ? e.nt * sb : e.nt * Ek;
+            double heating = hRate * sb;
+            double bias = (e.t + swapPerIter) * Ek + leakTerm + heating;
             double err = rmse(bias, statBase); // gamma=1 -> no variance inflation
             if (err < bestMig) {
                 bestMig = err;
@@ -1906,6 +1927,21 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
         }
         tCertSliceMs += msSince(tCert); // slice-local S2 certification time
 
+        // Fidelity-model carry gate counts (spec F2.1): the carried wire decoheres under
+        // its in-body gates whether or not the state proof succeeded, so a migrate/NONE
+        // carry (s2=false, e.g. A4/A6/A7) still needs its body gates counted -- otherwise
+        // f_pred collapses to 1.0 and disagrees with the simulated f_sim. The certified
+        // paths above (bare-arg 1871, register-threaded commuting_gen 1920) already
+        // filled these; backfill the remaining register-threaded carries here.
+        if (n1qCarry == 0 && n2qCarry == 0) {
+            if (info.carryArgIdx >= 0)
+                countCarriedGates(loop.getAfter().front().getArgument(info.carryArgIdx),
+                                  n1qCarry, n2qCarry);
+            else if (info.carrySlot >= 0)
+                if (Value head = findBodyExtract(loop, info.carrySlot))
+                    countCarriedGates(head, n1qCarry, n2qCarry);
+        }
+
         // Phase-1/2 S1/S2 contract values. s2_cert: the commuting_gen tier (above), else
         // the Clifford/Pauli-frame proof (clifford), else "false" (kraus_2x2 is a future
         // tier). s1_separable from the prep-lineage check (Phase 2a).
@@ -1942,7 +1978,7 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
             Predicted pred =
                 selectStrategy(pSuccessEff, e, wKnit, tier1, shots, sigma0, margin,
                                cutPeriod > 0 ? cutPeriod : 0, c, nSpec, bs.n2q,
-                               c.hasPair, epsMig);
+                               encoded, c.hasPair, epsMig);
             tCostModelMs += msSince(tCM);
             strat = pred.strat;
             C = pred.C;
@@ -2031,9 +2067,16 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
             // bounded uses the strategy's C if firing, else the tightest bound
             // the best applicable mechanism could use.
             int Cb = strat != CutStrategy::None ? C : 1;
-            double Fu = meanFidelity(c, B, n1qCarry, n2qCarry, pSuccessEff, 0);
-            double Fb = meanFidelity(c, B, n1qCarry, n2qCarry, pSuccessEff, Cb);
-            predFid = Fb; // bounded delivered fidelity -> pred_fidelity contract attr
+            // commuting_gen / Z-eigenstate carries are dephasing-robust -> force w=0;
+            // otherwise use the benchmark-supplied equatorial weight.
+            double eqW = (s2cert == "commuting_gen") ? 0.0 : equatorialWeight;
+            double Fu = meanFidelity(c, B, n1qCarry, n2qCarry, pSuccessEff, 0, eqW);
+            double Fb = meanFidelity(c, B, n1qCarry, n2qCarry, pSuccessEff, Cb, eqW);
+            // pred_fidelity is the delivered carry fidelity over the depth the program
+            // ACTUALLY runs, so it is comparable to the simulated full-run f_sim: when a
+            // cut fires it is the bounded (per-window, renewed) depth Fb; when NONE fires
+            // the carry runs the full unbounded trip distribution -> Fu (spec F1/F2.1).
+            predFid = (strat == CutStrategy::None) ? Fu : Fb;
             loop->setAttr("purl.predicted_fidelity",
                           b.getDictionaryAttr({
                               b.getNamedAttr("unbounded", b.getF64FloatAttr(Fu)),
@@ -2043,7 +2086,7 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
                 loop->setAttr(
                     "purl.fidelity_at_depth",
                     b.getF64FloatAttr(predictFidelity((double)depth, c, B,
-                                                      n1qCarry, n2qCarry)));
+                                                      n1qCarry, n2qCarry, eqW)));
         }
 
         // Phase-1 contract for the carry path (final values now known).

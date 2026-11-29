@@ -2,7 +2,7 @@
 // the pass fixes the partner as the edge minimizing 3*(gate_2q_err + leak_2q). Here
 // qubit 0 is incident to edge (0,1) [cheap leak 1e-4] and edge (0,2) [expensive leak
 // 2e-2]; the cheaper edge must win, so the pair is [0, 1].
-// RUN: quantum-opt --purl="calib=%S/migrate_calib.json p=0.45 shots=200000 carry-qubit=0 analyze-only=true" %s | FileCheck %s
+// RUN: quantum-opt --purl="calib=%S/migrate_calib.json p=0.45 shots=200000 carry-qubit=0 encoded=true analyze-only=true" %s | FileCheck %s
 
 // CHECK: purl.pair = array<i64: 0, 1>
 // CHECK-SAME: purl.strategy = "migrate"

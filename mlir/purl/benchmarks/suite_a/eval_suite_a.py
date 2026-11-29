@@ -278,7 +278,11 @@ def main():
                                             args.calib)
             infid = abs(mean - ideal)
             rmse = (infid ** 2 + std ** 2) ** 0.5
-            f_sim = (mean / ideal) if abs(ideal) > 1e-9 else (1.0 - infid)
+            # Z-retention observable fidelity, clamped to [0,1] (spec F1): the fraction
+            # of the ideal <Z> signal the noisy run retains (|0>-return probability form
+            # when ideal==0).
+            raw = (mean / ideal) if abs(ideal) > 1e-9 else (1.0 - infid)
+            f_sim = max(0.0, min(1.0, raw))
             armvals[arm] = dict(mean=mean, std=std, rmse=rmse, f_sim=f_sim,
                                 depths=sorted(depths))
         suite_a.ARM_C = 0

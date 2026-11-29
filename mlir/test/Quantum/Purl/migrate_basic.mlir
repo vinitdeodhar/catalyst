@@ -3,7 +3,7 @@
 // the MIGRATE rewrite: a partner qubit threaded through the carry, a three-CNOT SWAP
 // in the cut guard, a reset of the swapped-out (abandoned) qubit, and the partner
 // register cleaned up after the loop. gamma=1: no weight, expval intact.
-// RUN: quantum-opt --purl="calib=%S/migrate_calib.json p=0.45 shots=200000 carry-qubit=0" --purl-lower-renew %s | FileCheck %s
+// RUN: quantum-opt --purl="calib=%S/migrate_calib.json p=0.45 shots=200000 carry-qubit=0 encoded=true" --purl-lower-renew %s | FileCheck %s
 
 // a fresh partner qubit is allocated before the loop
 // CHECK: quantum.alloc
