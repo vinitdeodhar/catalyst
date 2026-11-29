@@ -57,6 +57,7 @@ def _probe(builder, calib):
     fpred = re.search(r"purl\.pred_fidelity = ([0-9.eE+-]+)", txt)
     prmse = re.search(r"purl\.pred_rmse = ([0-9.eE+-]+)", txt)
     tpass = re.search(r"purl\.t_total_pass_ms = ([0-9.eE+-]+)", txt)
+    gi = lambda p: (int(re.search(p, txt).group(1)) if re.search(p, txt) else None)
     return {
         "mode": g(r'purl\.decision = "([A-Za-z]+)"', "NONE"),
         "C": g(r"purl\.period_C = (\d+)", "0"),
@@ -66,6 +67,12 @@ def _probe(builder, calib):
         "pred_rmse": float(prmse.group(1)) if prmse and float(prmse.group(1)) >= 0 else None,
         # F6: prefer the internal C++ pass timer over the Python @qjit wall time
         "pass_ms": float(tpass.group(1)) if tpass else ms,
+        # F5 dimension columns (None when the loop was declined before cost-modeling)
+        "spec_q": gi(r"purl\.num_live_spectators = (\d+)"),
+        "g1q": gi(r"purl\.gates_1q_iter = (\d+)"),
+        "g2q": gi(r"purl\.gates_2q_iter = (\d+)"),
+        "p_nom": (float(re.search(r"purl\.p_nominal = ([0-9.eE+-]+)", txt).group(1))
+                  if re.search(r"purl\.p_nominal = ([0-9.eE+-]+)", txt) else None),
     }
 
 
@@ -197,27 +204,30 @@ def leakage_heating_ablation(args):
     heron = os.path.join(os.path.dirname(CALIB_NA), "ibm_heron_r3_156q.json")
     rows = []
 
-    def one(bid, calib, label, val):
+    def one(bid, calib, label, val, reset="multilevel"):
         builder = SUITE_A[bid]
         dec = _probe(builder, calib)
 
         def arm(on):
             suite_a.ARM_C = 0
+            suite_a.BINARY_RESET = (reset == "binary")
             b = lambda **kw: builder(purl_on=on, **kw)
             m, s, ideal, _ = _run(b, 1.0, args.shots, args.seeds, calib)
+            suite_a.BINARY_RESET = False
             return ((m - ideal) ** 2 + s ** 2) ** 0.5
 
         r_unb = arm(False)
         r_purl = arm(True)
         gain = r_unb - r_purl
-        rows.append(dict(bench_id=bid, knob=label, value=val, decision=dec["mode"],
+        rows.append(dict(bench_id=bid, knob=label, value=val, reset=reset,
+                         decision=dec["mode"],
                          rmse_unbounded=round(r_unb, 5), rmse_purl=round(r_purl, 5),
                          migrate_gain=round(gain, 5)))
         flag = ""
         if val == 0:
             flag = "  <-- expect decision=NONE & gain<=0" + (
                 " [OK]" if (dec["mode"] == "NONE" and gain <= 1e-3) else " [check]")
-        print(f"{bid} {label}={val:<7} decision={dec['mode']:7} "
+        print(f"{bid} {label}={val:<7} reset={reset:9} decision={dec['mode']:7} "
               f"rmse unb/purl={r_unb:.4f}/{r_purl:.4f} gain={gain:+.4f}{flag}")
 
     for pl in [0.0, 1e-4, 5e-4, 1e-3, 3e-3, 5e-3]:
@@ -226,6 +236,11 @@ def leakage_heating_ablation(args):
     # heating=0 -> no leakage at all -> migrate gain 0 and Purl selects NONE.
     for he in [0.0, 1e-4, 3e-4, 6e-4, 1e-3]:
         one("A6", _calib_variant(CALIB_NA, p_leak=0.0, heating_eta=he), "heating_eta", he)
+    # binary-reset ablation (spec §1.3): on the leakage-dominant A7 calib, the naive
+    # measure+conditional-X reset cannot purge |2>, so the renewal clears far less
+    # leakage than the honest multilevel reset -> smaller (or negative) migrate gain.
+    for pl in [1e-3, 5e-3]:
+        one("A7", _calib_variant(heron, p_leak=pl), "p_leak", pl, reset="binary")
 
     out = os.path.join(os.path.dirname(args.out), "suite_a_leakage_heating_ablation.csv")
     with open(out, "w", newline="") as fh:
@@ -287,17 +302,27 @@ def main():
                                 depths=sorted(depths))
         suite_a.ARM_C = 0
         pd = armvals["purl"]
-        dp = pd["depths"]
-        p50 = dp[len(dp) // 2] if dp else 0
-        p99 = dp[min(len(dp) - 1, int(0.99 * len(dp)))] if dp else 0
         f_pred = dec["f_pred"]
         f_sim = pd["f_sim"]
         adf = abs(f_pred - f_sim) if f_pred is not None else None
         if f_pred is not None:
             gate_total += 1
             gate_pass += (adf <= 0.02)
+
+        def pctl(dp, q):
+            return dp[min(len(dp) - 1, int(q * len(dp)))] if dp else 0
+
+        # F5 dimension columns: total_q from the device width (= spec_q + carry + ancilla
+        # is benchmark-specific, so report the compiler's live-spectator count and the
+        # carried-wire per-iter gate counts; total_q falls back to spec_q+1 when the loop
+        # was declined pre-cost-model and the dim attrs are absent).
+        spec_q = dec["spec_q"] if dec["spec_q"] is not None else "-"
+        g1q = dec["g1q"] if dec["g1q"] is not None else "-"
+        g2q = dec["g2q"] if dec["g2q"] is not None else "-"
+        p_nom = round(dec["p_nom"], 6) if dec["p_nom"] is not None else "-"
         for arm, _, _ in ARMS:
             a = armvals[arm]
+            dp = a["depths"]
             rows.append(dict(
                 bench_id=bid, backend=backend, s1=dec["s1"], s2=dec["s2"],
                 arm=arm, chosen_mode=dec["mode"] if arm == "purl" else arm,
@@ -306,8 +331,10 @@ def main():
                 f_sim=round(a["f_sim"], 4),
                 abs_delta_f=round(adf, 4) if (arm == "purl" and adf is not None) else "-",
                 rmse_sim=round(a["rmse"], 5), mean=round(a["mean"], 4),
-                p50_depth=p50 if arm == "purl" else "-",
-                p99_depth=p99 if arm == "purl" else "-",
+                # depth distribution on EVERY arm (spec F5 / gate assertion 3)
+                p50_depth=pctl(dp, 0.50), p99_depth=pctl(dp, 0.99),
+                max_depth=dp[-1] if dp else 0,
+                spec_q=spec_q, gates_1q_iter=g1q, gates_2q_iter=g2q, p_nominal=p_nom,
                 pass_time_ms=round(dec["pass_ms"], 1) if arm == "purl" else "-"))
         g = f"{adf:.4f}" if adf is not None else "n/a"
         print(f"{bid:4} mode={dec['mode']:7} C={dec['C']:>2} s1={dec['s1']:5} "

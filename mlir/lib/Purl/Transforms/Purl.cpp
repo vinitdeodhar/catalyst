@@ -2098,6 +2098,18 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
                       /*active=*/carryQubit,
                       /*partner=*/strat == CutStrategy::Migrate ? c.pairKp : -1);
 
+        // Dimension columns for the main table (spec F5): the carried wire's per-iteration
+        // 1q/2q gate counts (the fidelity-model exposure) and the body's total per-iter
+        // gate counts, plus the nominal per-2q error at lam=1 (p2 + leak). total_q / spec_q
+        // the harness derives from num_live_spectators + the device width.
+        loop->setAttr("purl.gates_1q_iter", b.getI32IntegerAttr(n1qCarry));
+        loop->setAttr("purl.gates_2q_iter", b.getI32IntegerAttr(n2qCarry));
+        loop->setAttr("purl.body_1q_iter", b.getI32IntegerAttr(bs.n1q));
+        loop->setAttr("purl.body_2q_iter", b.getI32IntegerAttr(bs.n2q));
+        if (!c.unit)
+            loop->setAttr("purl.p_nominal",
+                          b.getF64FloatAttr(c.p2 + c.p_leak));
+
         if (analyzeOnly)
             return;
 

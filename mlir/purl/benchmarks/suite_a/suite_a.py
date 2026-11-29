@@ -43,9 +43,14 @@ def _dev(wires, lam, shots, carry_qubit, calib):
 # purl_on=False. Module-level so the fixed benchmark signatures need not change.
 ARM_C = 0
 
+# Ablation flag (set by the eval harness, like ARM_C): lower renewals with the naive
+# binary measure+conditional-X reset instead of the honest multilevel |2> purge.
+BINARY_RESET = False
 
-def _build(qnode_fn, ideal, seed, keep, purl_on, calib, p, meta):
+
+def _build(qnode_fn, ideal, seed, keep, purl_on, calib, p, meta, binary_reset=None):
     fn = qnode_fn
+    binary_reset = BINARY_RESET if binary_reset is None else binary_reset
     if purl_on:
         # Every Suite-A benchmark reads its carry in the Pauli-Z basis, and dephasing
         # preserves <Z>; so the dephasing-visible equatorial weight of a Z-readout is 0
@@ -56,7 +61,10 @@ def _build(qnode_fn, ideal, seed, keep, purl_on, calib, p, meta):
         enc = bool(meta.get("encoded", False))
         fn = purl(calib=calib, p=p, shots=6000, C=ARM_C,
                   encoded=enc, equatorial_weight=eqw)(fn)
-        fn = purl_lower_renew(fn)
+        # binary-reset ablation (spec §1.3): naive measure+conditional-X reset that
+        # cannot clear |2> leakage (vs the honest multilevel purge).
+        fn = purl_lower_renew(fn, legacy_binary_reset=True) if binary_reset \
+            else purl_lower_renew(fn)
     return qjit(fn, seed=seed, keep_intermediate=keep), ideal, meta
 
 

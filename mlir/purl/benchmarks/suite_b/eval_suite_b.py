@@ -45,27 +45,38 @@ def run_pass(path, calib, global_tableau=False):
     }
 
 
+CALDIR = os.path.join(HERE, os.pardir, os.pardir, "calibrations")
+# spec F4: the scalability sweep must include the two 512Q backends (heavy-hex + neutral
+# atom) so assertion 7 sees both and refresh/migrate fire across the coupling maps.
+DEFAULT_CALIBS = ",".join(os.path.join(CALDIR, c) for c in (
+    "ibm_heavy_hex_512q.json", "neutral_atom_512q.json", "ibm_eagle_r3_127q.json"))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--widths", default="64,128,256,512")
     ap.add_argument("--families", default="B1,B2,B3,B4,B5,B6")
-    ap.add_argument("--calib", default=CAL)
+    ap.add_argument("--calib", default=None, help="single calib (overrides --calibs)")
+    ap.add_argument("--calibs", default=DEFAULT_CALIBS,
+                    help="comma-separated calib list swept into one CSV")
     args = ap.parse_args()
     widths = [int(w) for w in args.widths.split(",")]
     fams = args.families.split(",")
+    calibs = [args.calib] if args.calib else args.calibs.split(",")
     gen = os.path.join(HERE, "generated")
     os.makedirs(gen, exist_ok=True)
 
     rows = []
-    for fam in fams:
+    for calib in calibs:
+      for fam in fams:
         for n in widths:
             path = os.path.join(gen, f"{fam}_N{n}.mlir")
             with open(path, "w") as fh:
                 fh.write(suite_b.FAMILIES[fam](n))
-            slice_r = run_pass(path, args.calib, global_tableau=False)
-            glob_r = run_pass(path, args.calib, global_tableau=True)
+            slice_r = run_pass(path, calib, global_tableau=False)
+            glob_r = run_pass(path, calib, global_tableau=True)
             row = dict(family_id=fam, N=n,
-                       backend=os.path.splitext(os.path.basename(args.calib))[0],
+                       backend=os.path.splitext(os.path.basename(calib))[0],
                        num_loops=slice_r["num_loops"],
                        refresh_chosen=slice_r["refresh_chosen"],
                        migrate_chosen=slice_r["migrate_chosen"],

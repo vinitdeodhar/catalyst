@@ -224,7 +224,7 @@ def purl_setup_inputs(
 purl = qp.transform(pass_name="purl", setup_inputs=purl_setup_inputs)
 
 
-def purl_lower_renew_setup_inputs():
+def purl_lower_renew_setup_inputs(legacy_binary_reset: bool = False):
     """
     Specify that the ``--purl-lower-renew`` MLIR compiler pass should be applied to
     the decorated QNode during :func:`~.qjit` compilation.
@@ -234,10 +234,16 @@ def purl_lower_renew_setup_inputs():
     migrate: 3-CNOT SWAP of each active onto its partner + reset the vacated wire).
     Run it after :func:`~.purl`.
 
+    Args:
+        legacy_binary_reset (bool): Ablation (spec §1.3): lower resets as a naive
+            measure + conditional-X instead of the honest multilevel
+            ``|2>->|1>->|0>`` purge. The binary form cannot clear ``|2>`` leakage,
+            which the Suite-A leakage ablation exposes.
+
     Returns:
         :class:`QNode <pennylane.QNode>`
     """
-    return (), {}
+    return (), {"legacy_binary_reset": legacy_binary_reset} if legacy_binary_reset else {}
 
 
 purl_lower_renew = qp.transform(
