@@ -60,8 +60,12 @@ def _rus_held_loop(reg_ssa, carry_slot, anc_slot, v):
 
 
 def _migrate_loop(reg_ssa, carry_slot, anc_slot, v):
-    """An unknown-state carry (non-Clifford T touch on the data) -> MIGRATE where a
-    partner edge exists, else NONE. Data is the TARGET of a net-identity CNOT sandwich."""
+    """An unknown-state carry (non-Clifford T touch ON THE DATA) -> MIGRATE where a
+    partner edge exists, else NONE. The carry is the TARGET of a CNOT sandwich with a
+    non-Clifford T applied to the DATA between the CNOTs, so the per-iteration frame is
+    non-Clifford (S2=false): the known-state proof fails and refresh is unsound, leaving
+    migrate (cf. Suite-A A7). Putting the T on the ancilla instead would make the carry
+    a net-identity (provably known) wire -> refresh, which is NOT what this family tests."""
     rtxt, rz = _reset(f"%rj{v}", anc_slot, v)
     return f"""  %res{v}:2 = scf.while (%f{v} = %true, %rr{v} = {reg_ssa}) : (i1, !quantum.reg) -> (i1, !quantum.reg) {{
     scf.condition(%f{v}) %f{v}, %rr{v} : i1, !quantum.reg
@@ -71,8 +75,8 @@ def _migrate_loop(reg_ssa, carry_slot, anc_slot, v):
     %ah{v} = quantum.custom "Hadamard"() %a{v} : !quantum.bit
     %d{v} = quantum.extract %rb{v}[ {carry_slot}] : !quantum.reg -> !quantum.bit
     %c1{v}, %d1{v} = quantum.custom "CNOT"() %ah{v}, %d{v} : !quantum.bit, !quantum.bit
-    %t{v} = quantum.custom "T"() %c1{v} : !quantum.bit
-    %c2{v}, %d2{v} = quantum.custom "CNOT"() %t{v}, %d1{v} : !quantum.bit, !quantum.bit
+    %td{v} = quantum.custom "T"() %d1{v} : !quantum.bit
+    %c2{v}, %d2{v} = quantum.custom "CNOT"() %c1{v}, %td{v} : !quantum.bit, !quantum.bit
     %m{v}, %ao{v} = quantum.measure %c2{v} : i1, !quantum.bit
     %ri{v} = quantum.insert %rb{v}[ {anc_slot}], %ao{v} : !quantum.reg, !quantum.bit
     %rj{v} = quantum.insert %ri{v}[ {carry_slot}], %d2{v} : !quantum.reg, !quantum.bit

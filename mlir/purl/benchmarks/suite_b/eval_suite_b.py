@@ -20,8 +20,9 @@ QO = os.path.join(HERE, os.pardir, os.pardir, os.pardir, "build", "bin", "quantu
 CAL = os.path.join(HERE, os.pardir, os.pardir, "calibrations", "ibm_eagle_r3_127q.json")
 
 
-def run_pass(path, calib, global_tableau=False):
+def run_pass(path, calib, global_tableau=False, encoded=False):
     opt = (f'calib={calib} p=0.1 shots=6000 carry-qubit=0 analyze-only=true'
+           + (' encoded=true' if encoded else '')
            + (' global-tableau=true' if global_tableau else ''))
     out = subprocess.run([QO, f"--purl={opt}", path], capture_output=True, text=True)
     txt = out.stdout + out.stderr
@@ -73,8 +74,12 @@ def main():
             path = os.path.join(gen, f"{fam}_N{n}.mlir")
             with open(path, "w") as fh:
                 fh.write(suite_b.FAMILIES[fam](n))
-            slice_r = run_pass(path, calib, global_tableau=False)
-            glob_r = run_pass(path, calib, global_tableau=True)
+            # B5 is the error-DETECTED [4,1,2] patch grid: its carry is an encoded
+            # logical wire, so a migrate swap clears per-gate leakage (spec F2.4) and
+            # migrate becomes profitable where an unencoded carry would decline.
+            enc = (fam == "B5")
+            slice_r = run_pass(path, calib, global_tableau=False, encoded=enc)
+            glob_r = run_pass(path, calib, global_tableau=True, encoded=enc)
             row = dict(family_id=fam, N=n,
                        backend=os.path.splitext(os.path.basename(calib))[0],
                        num_loops=slice_r["num_loops"],

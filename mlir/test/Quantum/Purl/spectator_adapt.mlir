@@ -1,20 +1,26 @@
 // RUN: quantum-opt --purl="calib=%S/backend_leaky.json p=0.3 shots=20000 carry-qubit=0 analyze-only=true" %s | FileCheck %s
 //
-// Spectator adaptation (spec §1.3 / §4.3 B2 / Phase 4). The refresh cost model charges
-// idle T1/T2 decoherence on the num_live_spectators wires during every renewal, so as
-// spectators grow the optimum period C* rises (renew less often). @no_spec renews every
-// iteration (C* = 1); @many_spec holds 12 spectators and pushes C* well above 1.
+// Per-loop spectator scope (spec §1.2 / F4). num_live_spectators is scoped to the wires
+// the loop actually COUPLES to -- the register slots its body operates on that persist
+// (not measured+reset) -- NOT every qubit held in the function. An independent qubit the
+// loop never touches does not stall during the carry's renewal (it idles the same with
+// or without the renewal), so it carries no marginal renewal cost and is NOT counted.
+// This is what lets refresh/migrate stay profitable at 512Q scale: a banked factory's
+// loop must not be charged for the other banks' held wires.
+//
+// @no_spec holds no other wires; @held_regs holds 12 independent single-qubit registers
+// the loop never touches -- both correctly report num_live_spectators = 0 (the held
+// registers do NOT inflate the count), and the held-magic carry still refreshes.
 
 // CHECK: func.func @no_spec
 // CHECK: purl.decision = "refresh"
 // CHECK-SAME: purl.num_live_spectators = 0 : i32
 // CHECK-SAME: purl.period_C = 1 : i32
 
-// CHECK: func.func @many_spec
+// CHECK: func.func @held_regs
 // CHECK: purl.decision = "refresh"
-// CHECK-SAME: purl.num_live_spectators = 12 : i32
-// C* pushed into double digits by the spectator-idle penalty
-// CHECK-SAME: purl.period_C = {{[1-9][0-9]}} : i32
+// the 12 untouched held registers are NOT coupled to the loop -> not counted (F4)
+// CHECK-SAME: purl.num_live_spectators = 0 : i32
 
 func.func @no_spec() -> f64 {
   %true = arith.constant true
@@ -42,7 +48,7 @@ func.func @no_spec() -> f64 {
   return %e : f64
 }
 
-func.func @many_spec() -> f64 {
+func.func @held_regs() -> f64 {
   %true = arith.constant true
   %dreg = quantum.alloc( 1) : !quantum.reg
   %s1 = quantum.alloc( 1) : !quantum.reg

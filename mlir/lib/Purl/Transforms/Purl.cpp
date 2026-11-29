@@ -1307,6 +1307,35 @@ static RegCarry findRegisterCarry(scf::WhileOp loop)
                 bestSlot = (int64_t)*idx; // held prepared data (fallback)
         }
     }
+    // Chained multi-loop fallback (spec F4): in a banked factory the held carry is
+    // delivered to the observable many loops DOWNSTREAM, so it is not among this loop's
+    // immediate regResult users. Instead take the most-recently-prepped slot on the init
+    // register (the one prepared just before this loop) that the body never touches and
+    // that carries a non-trivial prep -- that is this loop's held, re-preppable carry.
+    if (bestSlot < 0) {
+        Value regInit;
+        for (Value in : loop.getInits())
+            if (isa<QuregType>(in.getType())) {
+                regInit = in;
+                break;
+            }
+        Value r = regInit;
+        llvm::DenseSet<Value> seen;
+        while (r && seen.insert(r).second) {
+            auto ins = r.getDefiningOp<InsertOp>();
+            if (!ins)
+                break;
+            auto i = ins.getIdxAttr();
+            if (i && !touched.count((int64_t)*i)) {
+                PrepChain pr = captureInputPrepReg(loop, (int64_t)*i);
+                if (pr.ok && !pr.gates.empty()) {
+                    bestSlot = (int64_t)*i; // most-recent held prepared carry
+                    break;
+                }
+            }
+            r = ins.getInQreg();
+        }
+    }
     if (bestSlot >= 0) {
         auto yield = cast<scf::YieldOp>(body.getTerminator());
         for (unsigned i = 0; i < yield.getNumOperands(); ++i)
@@ -1485,24 +1514,52 @@ static bool isStaticBounded(scf::WhileOp loop)
     return dependsOnBoundCmp(cond.getCondition(), seen);
 }
 
-// num_live_spectators (spec §1.2): function-scope qubits that persist across the loop
-// and decohere while the carry is renewed. Counted as the total qubits in
-// function-scope quantum.alloc registers (body-local ancilla allocs excluded) minus
-// the carry slots. The Phase-4 cost model charges idle T1/T2 on these wires.
-static int countSpectators(scf::WhileOp loop, int carrySlots)
+// Does the register wire extracted at this body slot reach a MeasureOp before leaving
+// the body (i.e. is it a transient herald/ancilla that is measured + reset each
+// iteration, not a persistent spectator)? Forward-walks the wire through its single-
+// qubit / 2q-operand successors.
+static bool bodySlotIsMeasured(Value w)
 {
-    auto func = loop->getParentOfType<func::FuncOp>();
-    if (!func)
-        return 0;
-    int total = 0;
-    func.walk([&](AllocOp a) {
-        if (a->getParentOfType<scf::WhileOp>())
-            return; // body-local ancilla alloc -- transient, not a spectator
-        if (auto n = a.getNqubitsAttr())
-            total += (int)*n;
+    llvm::DenseSet<Value> seen;
+    SmallVector<Value> work{w};
+    while (!work.empty()) {
+        Value cur = work.pop_back_val();
+        if (!cur || !seen.insert(cur).second)
+            continue;
+        for (Operation *u : cur.getUsers()) {
+            if (isa<MeasureOp>(u))
+                return true;
+            if (auto cu = dyn_cast<CustomOp>(u))
+                for (Value o : cu.getOutQubits())
+                    work.push_back(o);
+            // InsertOp ends the in-body lineage without a measure -> persistent
+        }
+    }
+    return false;
+}
+
+// num_live_spectators (spec §1.2 + F4): the wires COUPLED to this loop that stay live
+// and idle while the carry is renewed -- scoped PER LOOP, not the whole register.
+// Renewing one loop's carry does not stall the independent qubits of other loops, so
+// counting the entire function-scope register (old behavior) wrongly made refresh/
+// migrate unprofitable at scale. Count only the distinct register slots the loop body
+// actually operates on (extracts) that are NOT a carry slot and are NOT measured+reset
+// in-body (transient heralds/ancillae). Body-local ancilla allocs are excluded.
+static int countSpectators(scf::WhileOp loop, ArrayRef<int> carrySlots)
+{
+    llvm::DenseSet<int64_t> carry(carrySlots.begin(), carrySlots.end());
+    llvm::DenseMap<int64_t, Value> extracted; // slot -> first extracted wire
+    loop.getAfter().front().walk([&](ExtractOp ex) {
+        if (ex->getParentOfType<scf::WhileOp>() != loop)
+            return; // belongs to a nested loop, not this one
+        if (auto i = ex.getIdxAttr())
+            extracted.try_emplace((int64_t)*i, ex.getQubit());
     });
-    int spec = total - carrySlots;
-    return spec < 0 ? 0 : spec;
+    int spec = 0;
+    for (auto &kv : extracted)
+        if (!carry.count(kv.first) && !bodySlotIsMeasured(kv.second))
+            ++spec;
+    return spec;
 }
 
 // S1 separability (spec §1.2): is the carried wire unentangled from spectators at the
@@ -1823,7 +1880,7 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
 
         // carry-type. A counter-capped loop (counter < N) is already coherent-depth
         // bounded -> static_bounded guardrail, decline (spec §1.1 / A10).
-        int nSpec = countSpectators(loop, (int)info.carrySlots.size());
+        int nSpec = countSpectators(loop, ArrayRef<int>(info.carrySlots));
         if (isStaticBounded(loop)) {
             stampContract("static_bounded", /*s1=*/true, /*s2=*/"false",
                           (int)info.carrySlots.size(), nSpec, "NONE", /*C=*/0,
