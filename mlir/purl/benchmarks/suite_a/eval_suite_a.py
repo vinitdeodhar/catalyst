@@ -259,6 +259,9 @@ def main():
                     choices=["main", "noise", "period", "ablation"])
     ap.add_argument("--bench", default="")
     ap.add_argument("--calib", default=CALIB_EAGLE)
+    ap.add_argument("--calibs", default="",
+                    help="comma-separated calib list for the main table (gate assertion 2 "
+                         "wants A1-A8 on all 3 backends); overrides --calib for mode=main")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(__file__), os.pardir,
                                                   os.pardir, "results",
                                                   "suite_a_main_table.csv"))
@@ -266,6 +269,10 @@ def main():
     which = args.bench.split(",") if args.bench else list(SUITE_A)
     backend = os.path.splitext(os.path.basename(args.calib))[0]
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    _cdir = os.path.dirname(args.calib)
+    main_calibs = ([os.path.join(_cdir, c) if not os.path.isabs(c) and os.sep not in c
+                    else c for c in args.calibs.split(",")]
+                   if args.calibs else [args.calib])
 
     if args.mode == "noise":
         noise_scaling(which, args)
@@ -279,9 +286,11 @@ def main():
 
     rows = []
     gate_pass, gate_total = 0, 0
-    for bid in which:
+    for calib in main_calibs:
+      backend = os.path.splitext(os.path.basename(calib))[0]
+      for bid in which:
         builder = SUITE_A[bid]
-        dec = _probe(builder, args.calib)
+        dec = _probe(builder, calib)
         # per-arm execution
         armvals = {}
         for arm, on, cperiod in ARMS:
@@ -290,7 +299,7 @@ def main():
             def b(**kw):
                 return orig(purl_on=on, **kw)
             mean, std, ideal, depths = _run(b, args.lam, args.shots, args.seeds,
-                                            args.calib)
+                                            calib)
             infid = abs(mean - ideal)
             rmse = (infid ** 2 + std ** 2) ** 0.5
             # Z-retention observable fidelity, clamped to [0,1] (spec F1): the fraction
