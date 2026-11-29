@@ -59,8 +59,9 @@ def _build(qnode_fn, ideal, seed, keep, purl_on, calib, p, meta, binary_reset=No
         # a migrate swap clears per-gate leakage (spec F2.4).
         eqw = float(meta.get("eqw", 0.0))
         enc = bool(meta.get("encoded", False))
+        wbias = float(meta.get("walk_bias", 0.0))
         fn = purl(calib=calib, p=p, shots=6000, C=ARM_C,
-                  encoded=enc, equatorial_weight=eqw)(fn)
+                  encoded=enc, equatorial_weight=eqw, walk_bias=wbias)(fn)
         # binary-reset ablation (spec §1.3): naive measure+conditional-X reset that
         # cannot clear |2> leakage (vs the honest multilevel purge).
         fn = purl_lower_renew(fn, legacy_binary_reset=True) if binary_reset \
@@ -155,7 +156,7 @@ def A3(lam=1.0, seed=0, shots=1500, p=0.125, calib=CALIB_EAGLE, keep=False, purl
 # ---- A4 ipe_project_sup: held SUPERPOSITION, projected by ancilla measurement --------
 # S1=T, S2=False (projection back-action) -> migrate (NA) / NONE (Eagle).
 def A4(lam=1.0, seed=0, shots=1500, p=0.12, calib=CALIB_EAGLE, keep=False, purl_on=True):
-    dev = _dev(2, lam, shots, 0, calib)
+    dev = _dev(3, lam, shots, 0, calib)
     th = 2.0 * math.pi / 7.0
 
     @qml.qnode(dev, mcm_method="one-shot")
@@ -167,8 +168,10 @@ def A4(lam=1.0, seed=0, shots=1500, p=0.12, calib=CALIB_EAGLE, keep=False, purl_
             qml.Hadamard(1)
             qml.ctrl(qml.RZ(th, wires=0), control=1)   # data TARGET, but superposition
             qml.S(1); qml.Hadamard(1)
-            m = measure(1, reset=True)
-            return m, k + 1
+            measure(1, reset=True)                     # projection back-action (the "work")
+            qml.RY(_theta(p), wires=2)                 # INDEPENDENT herald coin (rate p)
+            h = measure(2, reset=True)
+            return h, k + 1
 
         _, k = loop(True, 0)
         return qml.expval(qml.PauliZ(0)), k
@@ -226,13 +229,20 @@ def A6(lam=1.0, seed=0, shots=1500, p=0.08, calib=CALIB_EAGLE, keep=False, purl_
         _, k = loop(1, 0)
         return qml.expval(qml.PauliZ(0)), k
 
-    meta = dict(loop_kind="carry", s1=True, s2="false", decision="migrate|none")
+    # hitting-time walk: f_pred uses the biased-walk first-passage PGF (down-prob 0.54)
+    # instead of the geometric trip mean, to match the fat-tailed simulated depth.
+    meta = dict(loop_kind="carry", s1=True, s2="false", decision="migrate|none",
+                walk_bias=0.54)
     return _build(f, math.cos(0.4), seed, keep, purl_on, calib, p, meta)
 
 
 # ---- A7 lcu_encoded_412: unknown non-Clifford carry (transmon migrate showcase) ------
 # S1=F, S2=False -> migrate. Single-carry stand-in for the [4,1,2] patch.
-def A7(lam=1.0, seed=0, shots=1500, p=0.10, calib=CALIB_EAGLE, keep=False, purl_on=True):
+# The held non-Clifford carry heralds on its own coupling ancilla (a bare Hadamard), so
+# the loop terminates at rate ~0.5 (mean depth ~2) -- p is declared to MATCH that actual
+# rate so f_pred's Fu uses the right depth (a lower p would model a far longer run than the
+# circuit executes). Migrate still fires where the clean partner edge / encoding pays off.
+def A7(lam=1.0, seed=0, shots=1500, p=0.5, calib=CALIB_EAGLE, keep=False, purl_on=True):
     dev = _dev(4, lam, shots, 0, calib)
     th = _theta(p)
 
@@ -244,7 +254,7 @@ def A7(lam=1.0, seed=0, shots=1500, p=0.10, calib=CALIB_EAGLE, keep=False, purl_
         def loop(c, k):
             qml.Hadamard(1)
             qml.CNOT(wires=[1, 0]); qml.T(0); qml.CNOT(wires=[1, 0])  # data TARGET (non-Clifford)
-            m = measure(1, reset=True)
+            m = measure(1, reset=True)                 # heralds on the coupling ancilla (~0.5)
             return m, k + 1
 
         _, k = loop(True, 0)

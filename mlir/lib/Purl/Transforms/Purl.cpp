@@ -2127,7 +2127,25 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
             // commuting_gen / Z-eigenstate carries are dephasing-robust -> force w=0;
             // otherwise use the benchmark-supplied equatorial weight.
             double eqW = (s2cert == "commuting_gen") ? 0.0 : equatorialWeight;
-            double Fu = meanFidelity(c, B, n1qCarry, n2qCarry, pSuccessEff, 0, eqW);
+            double Fu;
+            if (walkBias > 0.0) {
+                // Hitting-time WALK carry (spec A6 qwalk): the loop depth is the biased
+                // walk's first-passage time T from pos=1 to 0, not a geometric RUS trip,
+                // so the delivered fidelity is E[F_iter^T] over the first-passage law --
+                // the closed-form PGF G(F) = (1 - sqrt(1 - 4 p q F^2)) / (2 p F), where
+                // q=walkBias is the down-step prob and p=1-q. This matches the fat-tailed
+                // simulated depth (median ~1, heavy tail) where the geometric mean would
+                // over-predict decay (Jensen).
+                double Fi = predictFidelity(1.0, c, B, n1qCarry, n2qCarry, eqW);
+                double q = walkBias, pUp = 1.0 - walkBias;
+                double disc = 1.0 - 4.0 * pUp * q * Fi * Fi;
+                Fu = (disc > 0.0 && pUp > 0.0 && Fi > 0.0)
+                         ? (1.0 - std::sqrt(disc)) / (2.0 * pUp * Fi)
+                         : meanFidelity(c, B, n1qCarry, n2qCarry, pSuccessEff, 0, eqW);
+            }
+            else {
+                Fu = meanFidelity(c, B, n1qCarry, n2qCarry, pSuccessEff, 0, eqW);
+            }
             double Fb = meanFidelity(c, B, n1qCarry, n2qCarry, pSuccessEff, Cb, eqW);
             // pred_fidelity is the delivered carry fidelity over the depth the program
             // ACTUALLY runs, so it is comparable to the simulated full-run f_sim: when a

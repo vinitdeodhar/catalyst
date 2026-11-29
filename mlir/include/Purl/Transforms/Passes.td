@@ -64,6 +64,13 @@ def PurlPass : Pass<"purl"> {
             "[4,1,2] code in A7/B5): a migrate swap clears its per-gate leakage. When "
             "false (unencoded), memoryless base leakage is NOT cleared by a swap -- "
             "migrate then only pays off against reset-clearable heating (heating_eta).">,
+        Option<"walkBias", "walk-bias", "double", /*default=*/"0.0",
+            "First-passage down-step probability q of a hitting-time WALK carry (spec A6 "
+            "qwalk): the loop depth is the walk's first-passage time from pos=1 to 0, NOT "
+            "a geometric RUS trip. When q>0 the unbounded delivered fidelity uses the "
+            "biased-walk first-passage PGF E[F^T] = (1-sqrt(1-4 p q F^2))/(2 p F) "
+            "(p=1-q) instead of the geometric mean, so f_pred matches the fat-tailed "
+            "simulated depth. 0 = ordinary geometric loop.">,
         Option<"equatorialWeight", "equatorial-weight", "double", /*default=*/"1.0",
             "Carried state's Bloch equatorial weight w = x^2 + y^2 in [0,1] (spec F2): "
             "1.0 = equatorial |+> (full dephasing), 0.0 = polar |0>/|1> "
