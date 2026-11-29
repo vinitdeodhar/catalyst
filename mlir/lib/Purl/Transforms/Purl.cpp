@@ -2147,6 +2147,19 @@ struct PurlPass : impl::PurlPassBase<PurlPass> {
                 Fu = meanFidelity(c, B, n1qCarry, n2qCarry, pSuccessEff, 0, eqW);
             }
             double Fb = meanFidelity(c, B, n1qCarry, n2qCarry, pSuccessEff, Cb, eqW);
+            // Held mixed / entangled carry (ideal <Z> ~ 0, e.g. A5's half-Bell): with no
+            // gates the depol/leak model leaves f_pred at 1.0, but the carry still idles
+            // during the body's measurements and relaxes under T1 toward |0>, drifting its
+            // <Z> off 0 so the Z-readout fidelity falls below 1. Apply the idle-T1 factor
+            // exp(-D * nro * readout / T1) (the simulator damps spectators only over readout
+            // windows). Scoped to held carries so gated/polar carries are untouched.
+            if (n1qCarry == 0 && n2qCarry == 0 && std::abs(carryIdealZ) < 0.1 &&
+                !std::isinf(c.T1) && c.T1 > 0 && bs.nro > 0) {
+                double nroReadout = (double)bs.nro * c.readout;
+                double Du = 1.0 / std::max(pSuccessEff, 1e-9); // mean unbounded depth E[k]
+                Fu *= std::exp(-Du * nroReadout / c.T1);
+                Fb *= std::exp(-(double)Cb * nroReadout / c.T1);
+            }
             // pred_fidelity is the delivered carry fidelity over the depth the program
             // ACTUALLY runs, so it is comparable to the simulated full-run f_sim: when a
             // cut fires it is the bounded (per-window, renewed) depth Fb; when NONE fires

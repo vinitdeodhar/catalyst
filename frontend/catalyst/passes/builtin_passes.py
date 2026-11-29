@@ -163,6 +163,7 @@ def purl_setup_inputs(
     encoded: bool = False,
     equatorial_weight: float = 1.0,
     walk_bias: float = 0.0,
+    carry_ideal_z: float = 1.0,
 ):
     """
     Specify that the ``--purl`` MLIR compiler pass should be applied to the
@@ -220,6 +221,7 @@ def purl_setup_inputs(
         "encoded": encoded,
         "equatorial_weight": equatorial_weight,
         "walk_bias": walk_bias,
+        "carry_ideal_z": carry_ideal_z,
     }
 
 

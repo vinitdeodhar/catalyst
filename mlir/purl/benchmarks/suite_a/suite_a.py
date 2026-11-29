@@ -60,8 +60,9 @@ def _build(qnode_fn, ideal, seed, keep, purl_on, calib, p, meta, binary_reset=No
         eqw = float(meta.get("eqw", 0.0))
         enc = bool(meta.get("encoded", False))
         wbias = float(meta.get("walk_bias", 0.0))
-        fn = purl(calib=calib, p=p, shots=6000, C=ARM_C,
-                  encoded=enc, equatorial_weight=eqw, walk_bias=wbias)(fn)
+        # the benchmark's ideal expval IS the carry's ideal <Z> (Z-basis readout)
+        fn = purl(calib=calib, p=p, shots=6000, C=ARM_C, encoded=enc,
+                  equatorial_weight=eqw, walk_bias=wbias, carry_ideal_z=ideal)(fn)
         # binary-reset ablation (spec §1.3): naive measure+conditional-X reset that
         # cannot clear |2> leakage (vs the honest multilevel purge).
         fn = purl_lower_renew(fn, legacy_binary_reset=True) if binary_reset \

@@ -64,6 +64,13 @@ def PurlPass : Pass<"purl"> {
             "[4,1,2] code in A7/B5): a migrate swap clears its per-gate leakage. When "
             "false (unencoded), memoryless base leakage is NOT cleared by a swap -- "
             "migrate then only pays off against reset-clearable heating (heating_eta).">,
+        Option<"carryIdealZ", "carry-ideal-z", "double", /*default=*/"1.0",
+            "The carried wire's IDEAL <Z> (the benchmark's noiseless expectation). A held "
+            "carry still idles during the body's measurements (the simulator damps it only "
+            "over readout windows), so a maximally-mixed / entangled carry (ideal <Z> ~ 0, "
+            "e.g. A5's half-Bell) relaxes under T1 toward |0> and its Z-readout fidelity "
+            "falls below 1. When |ideal <Z>| is small and the carry is held, f_pred applies "
+            "the idle-T1 factor exp(-D*nro*readout/T1) so it is not stuck at 1.0.">,
         Option<"walkBias", "walk-bias", "double", /*default=*/"0.0",
             "First-passage down-step probability q of a hitting-time WALK carry (spec A6 "
             "qwalk): the loop depth is the walk's first-passage time from pos=1 to 0, NOT "
