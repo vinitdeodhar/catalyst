@@ -55,13 +55,17 @@ def _probe(builder, calib):
     ms = (time.time() - t0) * 1e3
     g = lambda p, d="?": (re.search(p, txt).group(1) if re.search(p, txt) else d)
     fpred = re.search(r"purl\.pred_fidelity = ([0-9.eE+-]+)", txt)
+    prmse = re.search(r"purl\.pred_rmse = ([0-9.eE+-]+)", txt)
+    tpass = re.search(r"purl\.t_total_pass_ms = ([0-9.eE+-]+)", txt)
     return {
         "mode": g(r'purl\.decision = "([A-Za-z]+)"', "NONE"),
         "C": g(r"purl\.period_C = (\d+)", "0"),
         "s1": g(r"purl\.s1_separable = (true|false)", "?"),
         "s2": g(r'purl\.s2_cert = "([a-z_]+)"', "?"),
         "f_pred": float(fpred.group(1)) if fpred and float(fpred.group(1)) >= 0 else None,
-        "pass_ms": ms,
+        "pred_rmse": float(prmse.group(1)) if prmse and float(prmse.group(1)) >= 0 else None,
+        # F6: prefer the internal C++ pass timer over the Python @qjit wall time
+        "pass_ms": float(tpass.group(1)) if tpass else ms,
     }
 
 
@@ -124,8 +128,7 @@ def period_sweep(which, args):
     rows = []
     for bid in which:
         builder = SUITE_A[bid]
-        dec = _probe(builder, args.calib)
-        Cstar = int(dec["C"])
+        Cstar = int(_probe(builder, args.calib)["C"])  # cost-model choice (C=0 run)
         curve = {}
         for C in Cs:
             suite_a.ARM_C = C
@@ -134,11 +137,17 @@ def period_sweep(which, args):
             def b(**kw):
                 return orig(purl_on=True, **kw)
 
+            # F3.3: query the cost model's per-period f_pred(C)/rmse_pred(C) (not C*'s)
+            decC = _probe(builder, args.calib)
             mean, std, ideal, _ = _run(b, args.lam, args.shots, args.seeds, args.calib)
             rmse = ((mean - ideal) ** 2 + std ** 2) ** 0.5
+            f_sim = max(0.0, min(1.0, (1.0 + mean) / 2.0)) if abs(ideal - 1.0) < 1e-9 \
+                else max(0.0, min(1.0, mean / ideal if abs(ideal) > 1e-9 else 1 - abs(mean)))
             curve[C] = rmse
             rows.append(dict(bench_id=bid, backend=backend, C=C,
-                             f_pred=dec["f_pred"], rmse_sim=round(rmse, 5),
+                             f_pred=round(decC["f_pred"], 5) if decC["f_pred"] is not None else "-",
+                             rmse_pred=round(decC["pred_rmse"], 5) if decC["pred_rmse"] is not None else "-",
+                             f_sim=round(f_sim, 5), rmse_sim=round(rmse, 5),
                              C_star=Cstar))
         suite_a.ARM_C = 0
         argmin = min(curve, key=curve.get)
