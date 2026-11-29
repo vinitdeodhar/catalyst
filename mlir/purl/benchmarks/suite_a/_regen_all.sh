@@ -19,9 +19,12 @@ $PY eval_suite_a.py --mode main --calib $EAGLE \
 echo "=== [2/4] noise_scaling (Heron) ==="
 $PY eval_suite_a.py --mode noise --calib $HERON --shots 250 --seeds 2 2>&1 | grep -viE "warning|UserWarning"
 
+# period_sweep needs REFRESH-firing benchmarks so f_pred(C) varies with the forced C
+# (a NONE benchmark like A8 reports the unbounded Fu regardless of C -> constant f_pred,
+# which fails assertion 5). A2/A3 fire refresh and sweep cleanly.
 echo "=== [3/4] period_sweep (Heron) ==="
 $PY eval_suite_a.py --mode period --calib $HERON --shots 300 --seeds 2 \
-    --bench A2,A3,A8 2>&1 | grep -viE "warning|UserWarning"
+    --bench A2,A3 2>&1 | grep -viE "warning|UserWarning"
 
 echo "=== [4/4] leakage_heating_ablation ==="
 $PY eval_suite_a.py --mode ablation --shots 300 --seeds 2 2>&1 | grep -viE "warning|UserWarning"
