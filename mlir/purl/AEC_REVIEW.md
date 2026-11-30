@@ -10,7 +10,9 @@ test → reproduction. Full project docs: [`README.md`](README.md) and
 of carry-type dynamic quantum loops, plus a noise simulator + eval harness that measures
 the fidelity it recovers. The artifact reproduces the paper's evaluation: **Suite A**
 (A1–A5, small-scale exact-physics) and **Suite B** (B1–B5, 64–512-qubit compiler scaling
-+ Clifford twin), emitted as 7 CSVs under `results/` and checked by an 8-assertion gate.
++ Clifford twin). The evaluation emits **7 result CSVs** (embedded verbatim in
+`results/RESULTS.md`) plus a Table 4 summary CSV — 8 tracked `results/*.csv` in all —
+checked by an **8-assertion gate** (`results/validate_results.py`).
 
 ## 2. Claims ↔ evidence
 
@@ -41,6 +43,9 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt            # root: build/toolchain deps
 pip install -r mlir/purl/requirements.txt  # eval deps: stim, numpy
 ```
+
+Already handed a built checkout? Skip the clone/venv, confirm the build-sanity check in
+§5, then go to §6.
 
 ## 5. Build
 
