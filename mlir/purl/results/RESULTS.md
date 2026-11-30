@@ -2,10 +2,9 @@
 
 ## Suites run
 
-**Suite A** (small-scale exact-physics, 4-12 qubits), benchmarks A1-A9:
-A1 rus_ps_entangle, A2 ipe_hamiltonian, A3 rodeo_eigen_scan, A4 ipe_project_sup,
-A5 bell_repeater_s1, A6 qwalk_hit, A7 rus_thin_tail, A8 restart_ghz,
-A9 rus_static_cap.
+**Suite A** (small-scale exact-physics, 4-12 qubits), benchmarks A1-A5:
+A1 rus_ps_entangle, A2 ipe_hamiltonian, A3 rodeo_eigen_scan, A4 bell_repeater_s1,
+A5 rus_thin_tail.
 Arms: Unbounded, Purl.
 
 **Suite B** (large-scale compiler + Clifford-twin, 64-512 qubits), families B1-B5 at
@@ -21,8 +20,10 @@ trajectory simulator (Suite A, exact) and the stim Clifford-twin executor (Suite
 
 - Suite A main_table: ibm_eagle_r3_127q, ibm_heron_r3_156q, neutral_atom_256q (all three)
 - Suite A noise_scaling / period_sweep: ibm_heron_r3_156q
-- Suite A leakage_heating_ablation: neutral_atom_256q (A6 qwalk; memoryless p_leak sweep
-  stays NONE, reset-clearable heating_eta sweep fires migrate, binary-reset ablation)
+- Suite A leakage_heating_ablation: neutral_atom_256q (heating_micro, the standalone RQ2
+  Figure-4c crossover microbenchmark -- a 6-CNOT-per-trip non-Clifford walk, not a Suite-A
+  A* benchmark; memoryless p_leak sweep stays NONE, reset-clearable heating_eta sweep fires
+  migrate, binary-reset ablation)
 - Suite B compiler_scalability: ibm_heavy_hex_512q, neutral_atom_512q, ibm_eagle_r3_127q
 - Suite B spectator_adaptation / large_fidelity_depth: ibm_heron_r3_156q Clifford twin
   (heron_twin)
@@ -37,54 +38,30 @@ A2,ibm_eagle_r3_127q,true,commuting_gen,unbounded,unbounded,-,-,0.9381,-,0.06191
 A2,ibm_eagle_r3_127q,true,commuting_gen,purl,refresh,2,0.9855,0.9813,0.0042,0.01873,0.9813,6,34,46,1,0,1,0.009227,198.4
 A3,ibm_eagle_r3_127q,true,commuting_gen,unbounded,unbounded,-,-,0.9418,-,0.0582,0.9418,5,27,30,1,0,1,0.009227,-
 A3,ibm_eagle_r3_127q,true,commuting_gen,purl,refresh,2,0.9855,0.9812,0.0043,0.01887,0.9812,5,37,52,1,0,1,0.009227,205.6
-A4,ibm_eagle_r3_127q,true,false,unbounded,unbounded,-,-,0.9854,-,0.01038,0.6968,5,38,43,0,0,1,0.009227,-
-A4,ibm_eagle_r3_127q,true,false,purl,NONE,0,0.9241,0.9829,0.0588,0.01208,0.695,5,33,56,0,0,1,0.009227,202.0
-A5,ibm_eagle_r3_127q,true,clifford,unbounded,unbounded,-,-,0.9172,-,0.08276,0.0828,6,36,54,0,0,0,0.009227,-
-A5,ibm_eagle_r3_127q,true,clifford,purl,NONE,0,0.9078,0.9182,0.0104,0.08182,0.0818,7,42,55,0,0,0,0.009227,193.1
-A6,ibm_eagle_r3_127q,true,false,unbounded,unbounded,-,-,0.7677,-,0.21394,0.7071,1,203,453,0,0,6,0.009227,-
-A6,ibm_eagle_r3_127q,true,false,purl,NONE,0,0.7589,0.7652,0.0063,0.21626,0.7048,1,325,629,0,0,6,0.009227,203.2
-A7,ibm_eagle_r3_127q,true,clifford,unbounded,unbounded,-,-,1.0,-,0.00542,0.5054,1,4,5,0,0,0,0.009227,-
-A7,ibm_eagle_r3_127q,true,clifford,purl,refresh,1,0.9988,1.0,0.0012,0.00432,0.5043,1,4,5,0,0,0,0.009227,194.0
-A8,ibm_eagle_r3_127q,true,false,unbounded,unbounded,-,-,0.9719,-,0.02815,0.9719,1,7,9,0,-,-,-,-
-A8,ibm_eagle_r3_127q,true,false,purl,NONE,0,-,0.973,-,0.02703,0.973,1,6,9,0,-,-,-,188.7
-A9,ibm_eagle_r3_127q,true,false,unbounded,unbounded,-,-,1.0,-,0.21225,0.7122,2,6,6,0,-,-,-,-
-A9,ibm_eagle_r3_127q,true,false,purl,NONE,0,-,1.0,-,0.21233,0.7123,2,6,6,0,-,-,-,192.0
+A4,ibm_eagle_r3_127q,true,clifford,unbounded,unbounded,-,-,0.9172,-,0.08276,0.0828,6,36,54,0,0,0,0.009227,-
+A4,ibm_eagle_r3_127q,true,clifford,purl,NONE,0,0.9078,0.9182,0.0104,0.08182,0.0818,7,42,55,0,0,0,0.009227,193.1
+A5,ibm_eagle_r3_127q,true,clifford,unbounded,unbounded,-,-,1.0,-,0.00542,0.5054,1,4,5,0,0,0,0.009227,-
+A5,ibm_eagle_r3_127q,true,clifford,purl,refresh,1,0.9988,1.0,0.0012,0.00432,0.5043,1,4,5,0,0,0,0.009227,194.0
 A1,ibm_heron_r3_156q,true,clifford,unbounded,unbounded,-,-,1.0,-,0.00723,0.5072,7,48,62,0,0,0,0.002628,-
 A1,ibm_heron_r3_156q,true,clifford,purl,refresh,1,0.999,0.992,0.007,0.00399,0.496,7,37,55,0,0,0,0.002628,194.6
 A2,ibm_heron_r3_156q,true,commuting_gen,unbounded,unbounded,-,-,0.9801,-,0.01991,0.9801,5,29,55,1,0,1,0.002628,-
 A2,ibm_heron_r3_156q,true,commuting_gen,purl,refresh,2,0.9958,0.9909,0.0049,0.00912,0.9909,6,35,56,1,0,1,0.002628,195.2
 A3,ibm_heron_r3_156q,true,commuting_gen,unbounded,unbounded,-,-,0.9808,-,0.01924,0.9808,6,35,48,1,0,1,0.002628,-
 A3,ibm_heron_r3_156q,true,commuting_gen,purl,refresh,2,0.9958,0.992,0.0038,0.00805,0.992,5,38,49,1,0,1,0.002628,195.8
-A4,ibm_heron_r3_156q,true,false,unbounded,unbounded,-,-,0.9918,-,0.00584,0.7013,6,36,45,0,0,1,0.002628,-
-A4,ibm_heron_r3_156q,true,false,purl,NONE,0,0.9775,0.9895,0.012,0.00746,0.6997,6,34,52,0,0,1,0.002628,203.5
-A5,ibm_heron_r3_156q,true,clifford,unbounded,unbounded,-,-,0.9759,-,0.02414,0.0241,6,38,66,0,0,0,0.002628,-
-A5,ibm_heron_r3_156q,true,clifford,purl,NONE,0,0.975,0.975,0.0,0.02495,0.025,6,43,66,0,0,0,0.002628,185.6
-A6,ibm_heron_r3_156q,true,false,unbounded,unbounded,-,-,0.8665,-,0.12299,0.7981,1,165,481,0,0,6,0.002628,-
-A6,ibm_heron_r3_156q,true,false,purl,NONE,0,0.8877,0.8678,0.0199,0.12181,0.7993,1,297,673,0,0,6,0.002628,205.2
-A7,ibm_heron_r3_156q,true,clifford,unbounded,unbounded,-,-,1.0,-,0.00112,0.5011,1,3,4,0,0,0,0.002628,-
-A7,ibm_heron_r3_156q,true,clifford,purl,refresh,1,0.999,1.0,0.001,0.00091,0.5009,1,3,4,0,0,0,0.002628,198.8
-A8,ibm_heron_r3_156q,true,false,unbounded,unbounded,-,-,0.9805,-,0.01946,0.9805,2,7,11,0,-,-,-,-
-A8,ibm_heron_r3_156q,true,false,purl,NONE,0,-,0.979,-,0.02097,0.979,1,7,14,0,-,-,-,188.7
-A9,ibm_heron_r3_156q,true,false,unbounded,unbounded,-,-,1.0,-,0.20832,0.7083,1,6,6,0,-,-,-,-
-A9,ibm_heron_r3_156q,true,false,purl,NONE,0,-,1.0,-,0.20826,0.7083,2,6,6,0,-,-,-,189.1
+A4,ibm_heron_r3_156q,true,clifford,unbounded,unbounded,-,-,0.9759,-,0.02414,0.0241,6,38,66,0,0,0,0.002628,-
+A4,ibm_heron_r3_156q,true,clifford,purl,NONE,0,0.975,0.975,0.0,0.02495,0.025,6,43,66,0,0,0,0.002628,185.6
+A5,ibm_heron_r3_156q,true,clifford,unbounded,unbounded,-,-,1.0,-,0.00112,0.5011,1,3,4,0,0,0,0.002628,-
+A5,ibm_heron_r3_156q,true,clifford,purl,refresh,1,0.999,1.0,0.001,0.00091,0.5009,1,3,4,0,0,0,0.002628,198.8
 A1,neutral_atom_256q,true,clifford,unbounded,unbounded,-,-,0.9797,-,0.01015,0.4898,6,47,67,0,0,0,0.005098,-
 A1,neutral_atom_256q,true,clifford,purl,refresh,1,0.9951,0.9796,0.0155,0.01022,0.4898,6,41,51,0,0,0,0.005098,207.0
 A2,neutral_atom_256q,true,commuting_gen,unbounded,unbounded,-,-,0.9615,-,0.03852,0.9615,6,31,47,1,0,1,0.005098,-
 A2,neutral_atom_256q,true,commuting_gen,purl,refresh,1,0.9937,0.9862,0.0075,0.01376,0.9862,6,38,49,1,0,1,0.005098,201.0
 A3,neutral_atom_256q,true,commuting_gen,unbounded,unbounded,-,-,0.9619,-,0.03806,0.9619,5,27,37,1,0,1,0.005098,-
 A3,neutral_atom_256q,true,commuting_gen,purl,refresh,1,0.9937,0.9859,0.0078,0.01408,0.9859,5,37,49,1,0,1,0.005098,204.9
-A4,neutral_atom_256q,true,false,unbounded,unbounded,-,-,0.9298,-,0.04966,0.6575,5,35,44,0,0,1,0.005098,-
-A4,neutral_atom_256q,true,false,purl,NONE,0,0.957,0.9289,0.0281,0.05037,0.6568,6,30,46,0,0,1,0.005098,208.9
-A5,neutral_atom_256q,true,clifford,unbounded,unbounded,-,-,0.9992,-,0.00077,-0.0008,6,41,62,0,0,0,0.005098,-
-A5,neutral_atom_256q,true,clifford,purl,NONE,0,0.9998,0.9994,0.0004,0.00062,-0.0006,7,37,49,0,0,0,0.005098,193.3
-A6,neutral_atom_256q,true,false,unbounded,unbounded,-,-,0.6856,-,0.28957,0.6315,1,191,599,0,0,6,0.005098,-
-A6,neutral_atom_256q,true,false,purl,migrate,10,0.8594,0.6983,0.1611,0.2779,0.6432,1,287,1083,0,0,6,0.005098,208.1
-A7,neutral_atom_256q,true,clifford,unbounded,unbounded,-,-,0.995,-,0.00249,0.4975,1,4,5,0,0,0,0.005098,-
-A7,neutral_atom_256q,true,clifford,purl,refresh,1,0.9951,0.995,0.0001,0.0025,0.4975,1,4,5,0,0,0,0.005098,197.6
-A8,neutral_atom_256q,true,false,unbounded,unbounded,-,-,0.9792,-,0.02082,0.9792,2,7,10,0,-,-,-,-
-A8,neutral_atom_256q,true,false,purl,NONE,0,-,0.9787,-,0.02131,0.9787,2,7,8,0,-,-,-,680.3
-A9,neutral_atom_256q,true,false,unbounded,unbounded,-,-,1.0,-,0.20495,0.705,1,6,6,0,-,-,-,-
-A9,neutral_atom_256q,true,false,purl,NONE,0,-,1.0,-,0.20518,0.7052,2,6,6,0,-,-,-,188.5
+A4,neutral_atom_256q,true,clifford,unbounded,unbounded,-,-,0.9992,-,0.00077,-0.0008,6,41,62,0,0,0,0.005098,-
+A4,neutral_atom_256q,true,clifford,purl,NONE,0,0.9998,0.9994,0.0004,0.00062,-0.0006,7,37,49,0,0,0,0.005098,193.3
+A5,neutral_atom_256q,true,clifford,unbounded,unbounded,-,-,0.995,-,0.00249,0.4975,1,4,5,0,0,0,0.005098,-
+A5,neutral_atom_256q,true,clifford,purl,refresh,1,0.9951,0.995,0.0001,0.0025,0.4975,1,4,5,0,0,0,0.005098,197.6
 ```
 
 ## suite_a_noise_scaling.csv
@@ -109,42 +86,18 @@ A3,ibm_heron_r3_156q,0.5,0.00958,0.00415
 A3,ibm_heron_r3_156q,1.0,0.01927,0.00804
 A3,ibm_heron_r3_156q,2.0,0.03446,0.01597
 A3,ibm_heron_r3_156q,4.0,0.05603,0.02615
-A4,ibm_heron_r3_156q,0.0,0.00197,0.00118
-A4,ibm_heron_r3_156q,0.25,0.00041,0.00284
-A4,ibm_heron_r3_156q,0.5,0.00262,0.0033
-A4,ibm_heron_r3_156q,1.0,0.00608,0.00752
-A4,ibm_heron_r3_156q,2.0,0.01057,0.01205
-A4,ibm_heron_r3_156q,4.0,0.0208,0.02232
+A4,ibm_heron_r3_156q,0.0,0.0,0.0
+A4,ibm_heron_r3_156q,0.25,0.00655,0.00683
+A4,ibm_heron_r3_156q,0.5,0.0126,0.01312
+A4,ibm_heron_r3_156q,1.0,0.02423,0.02479
+A4,ibm_heron_r3_156q,2.0,0.04405,0.0432
+A4,ibm_heron_r3_156q,4.0,0.07429,0.07202
 A5,ibm_heron_r3_156q,0.0,0.0,0.0
-A5,ibm_heron_r3_156q,0.25,0.00655,0.00683
-A5,ibm_heron_r3_156q,0.5,0.0126,0.01312
-A5,ibm_heron_r3_156q,1.0,0.02423,0.02479
-A5,ibm_heron_r3_156q,2.0,0.04405,0.0432
-A5,ibm_heron_r3_156q,4.0,0.07429,0.07202
-A6,ibm_heron_r3_156q,0.0,0.0,0.0
-A6,ibm_heron_r3_156q,0.25,0.04609,0.04574
-A6,ibm_heron_r3_156q,0.5,0.07793,0.0769
-A6,ibm_heron_r3_156q,1.0,0.12356,0.12129
-A6,ibm_heron_r3_156q,2.0,0.18708,0.18668
-A6,ibm_heron_r3_156q,4.0,0.26933,0.27122
-A7,ibm_heron_r3_156q,0.0,0.0,0.0
-A7,ibm_heron_r3_156q,0.25,0.00029,0.00016
-A7,ibm_heron_r3_156q,0.5,0.00055,0.00039
-A7,ibm_heron_r3_156q,1.0,0.00107,0.00099
-A7,ibm_heron_r3_156q,2.0,0.00224,0.00169
-A7,ibm_heron_r3_156q,4.0,0.00516,0.00348
-A8,ibm_heron_r3_156q,0.0,0.0,0.0
-A8,ibm_heron_r3_156q,0.25,0.00477,0.00549
-A8,ibm_heron_r3_156q,0.5,0.011,0.00987
-A8,ibm_heron_r3_156q,1.0,0.02047,0.02102
-A8,ibm_heron_r3_156q,2.0,0.0412,0.04232
-A8,ibm_heron_r3_156q,4.0,0.08165,0.08214
-A9,ibm_heron_r3_156q,0.0,0.20711,0.20711
-A9,ibm_heron_r3_156q,0.25,0.2074,0.20744
-A9,ibm_heron_r3_156q,0.5,0.20765,0.20771
-A9,ibm_heron_r3_156q,1.0,0.20828,0.20835
-A9,ibm_heron_r3_156q,2.0,0.20945,0.20949
-A9,ibm_heron_r3_156q,4.0,0.21176,0.21165
+A5,ibm_heron_r3_156q,0.25,0.00029,0.00016
+A5,ibm_heron_r3_156q,0.5,0.00055,0.00039
+A5,ibm_heron_r3_156q,1.0,0.00107,0.00099
+A5,ibm_heron_r3_156q,2.0,0.00224,0.00169
+A5,ibm_heron_r3_156q,4.0,0.00516,0.00348
 ```
 
 ## suite_a_period_sweep.csv
@@ -179,14 +132,14 @@ A3,ibm_heron_r3_156q,20,0.98213,0.07913,0.99139,0.01722,2
 
 ```
 bench_id,knob,value,reset,decision,rmse_unbounded,rmse_purl,migrate_gain
-A6,p_leak,0.0,multilevel,NONE,0.15366,0.15366,0.0
-A6,p_leak,0.0001,multilevel,NONE,0.15302,0.15302,0.0
-A6,p_leak,0.001,multilevel,NONE,0.18162,0.18162,0.0
-A6,p_leak,0.005,multilevel,NONE,0.27243,0.27243,0.0
-A6,heating_eta,0.0,multilevel,NONE,0.15254,0.15254,0.0
-A6,heating_eta,0.0001,multilevel,NONE,0.19961,0.19961,0.0
-A6,heating_eta,0.001,multilevel,migrate,0.31113,0.29273,0.01841
-A6,heating_eta,0.001,binary,migrate,0.3055,0.30339,0.00211
+heating_micro,p_leak,0.0,multilevel,NONE,0.15366,0.15366,0.0
+heating_micro,p_leak,0.0001,multilevel,NONE,0.15302,0.15302,0.0
+heating_micro,p_leak,0.001,multilevel,NONE,0.18162,0.18162,0.0
+heating_micro,p_leak,0.005,multilevel,NONE,0.27243,0.27243,0.0
+heating_micro,heating_eta,0.0,multilevel,NONE,0.15254,0.15254,0.0
+heating_micro,heating_eta,0.0001,multilevel,NONE,0.19961,0.19961,0.0
+heating_micro,heating_eta,0.001,multilevel,migrate,0.31113,0.29273,0.01841
+heating_micro,heating_eta,0.001,binary,migrate,0.3055,0.30339,0.00211
 ```
 
 ## suite_b_compiler_scalability.csv

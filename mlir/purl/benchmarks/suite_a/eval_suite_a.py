@@ -32,7 +32,7 @@ warnings.filterwarnings("ignore")
 sys.path.insert(0, os.path.dirname(__file__))
 
 import suite_a  # noqa: E402
-from suite_a import SUITE_A, CALIB_EAGLE  # noqa: E402
+from suite_a import SUITE_A, CALIB_EAGLE, heating_micro  # noqa: E402
 
 # Default comparison arms (paper §4): only the Unbounded baseline (--purl disabled) and
 # Purl (cost-model selected). The eager_c1 / fixed_c5 fixed-period baselines are pruned.
@@ -201,16 +201,18 @@ def _calib_variant(base, p_leak=None, heating_eta=None):
 
 
 def leakage_heating_ablation(args):
-    """suite_a_leakage_heating_ablation.csv (spec §3.4.3): decoupled-physics ablation on A6.
-    Sweep memoryless p_leak (never cleared -> NONE) and reset-clearable heating_eta (fires
-    migrate), holding lambda=1, and verify that at p_leak=0 / heating_eta=0 Purl selects
-    NONE with gain 0 (the honest-physics claim: renewal only pays when there is clearable
-    carrier aging to clear)."""
+    """suite_a_leakage_heating_ablation.csv (spec §3.4.3, paper Figure 4c): the RQ2
+    heating-threshold cost-model crossover microbenchmark, run on `heating_micro` (the
+    6-CNOT-per-trip non-Clifford walk). It is a STANDALONE RQ2 microbenchmark, not a
+    Suite-A A* benchmark -- rows are tagged `heating_micro`, not an A* id. Sweep memoryless
+    p_leak (never cleared -> NONE) and reset-clearable heating_eta (fires migrate), holding
+    lambda=1, and verify that at p_leak=0 / heating_eta=0 Purl selects NONE with gain 0 (the
+    honest-physics claim: renewal only pays when there is clearable carrier aging to
+    clear)."""
     from suite_a import CALIB_NA
     rows = []
 
-    def one(bid, calib, label, val, reset="multilevel", shots=None):
-        builder = SUITE_A[bid]
+    def one(builder, calib, label, val, reset="multilevel", shots=None, tag="heating_micro"):
         shots = shots or args.shots
         dec = _probe(builder, calib)
 
@@ -231,7 +233,7 @@ def leakage_heating_ablation(args):
         else:
             r_purl = arm(True)
             gain = r_unb - r_purl
-        rows.append(dict(bench_id=bid, knob=label, value=val, reset=reset,
+        rows.append(dict(bench_id=tag, knob=label, value=val, reset=reset,
                          decision=dec["mode"],
                          rmse_unbounded=round(r_unb, 5), rmse_purl=round(r_purl, 5),
                          migrate_gain=round(gain, 5)))
@@ -239,25 +241,23 @@ def leakage_heating_ablation(args):
         if val == 0:
             flag = "  <-- expect decision=NONE & gain<=0" + (
                 " [OK]" if (dec["mode"] == "NONE" and gain <= 1e-3) else " [check]")
-        print(f"{bid} {label}={val:<7} reset={reset:9} decision={dec['mode']:7} "
+        print(f"{tag} {label}={val:<7} reset={reset:9} decision={dec['mode']:7} "
               f"rmse unb/purl={r_unb:.4f}/{r_purl:.4f} gain={gain:+.4f}{flag}")
 
-    # The ablation runs on A6 (qwalk, migrate|none) -- the [4,1,2] encoded benchmark that
-    # cleared BASE leakage was pruned, so there is no benchmark for which a migrate swap
-    # clears memoryless leakage. A6 is a fat-tailed walk (expensive at scale) and its rows
-    # don't need the tight -0.002 precision (NONE -> gain 0; migrate -> clearly positive),
-    # so sweep at a lower shot count.
+    # The sweep runs on `heating_micro` (the 6-CNOT-per-trip non-Clifford walk, migrate|none).
+    # It is a fat-tailed walk (expensive at scale) and its rows don't need the tight -0.002
+    # precision (NONE -> gain 0; migrate -> clearly positive), so sweep at a lower shot count.
     #
     # Memoryless base leakage (p_leak) is NOT cleared by a migrate swap on an unencoded
     # carrier (spec F2.4), so Purl stays NONE across the p_leak sweep -- no false migrate.
     for pl in [0.0, 1e-4, 1e-3, 5e-3]:
-        one("A6", _calib_variant(CALIB_NA, p_leak=pl, heating_eta=0.0), "p_leak", pl,
-            shots=150)
+        one(heating_micro, _calib_variant(CALIB_NA, p_leak=pl, heating_eta=0.0), "p_leak",
+            pl, shots=150)
     # Reset-clearable carrier aging (heating_eta) DOES make migrate profitable as it grows
     # (p_leak zeroed so ONLY heating drives leakage; heating=0 -> NONE).
     for he in [0.0, 1e-4, 1e-3]:
-        one("A6", _calib_variant(CALIB_NA, p_leak=0.0, heating_eta=he), "heating_eta", he,
-            shots=150)
+        one(heating_micro, _calib_variant(CALIB_NA, p_leak=0.0, heating_eta=he),
+            "heating_eta", he, shots=150)
     # binary-reset ablation (spec §1.3): the naive measure+conditional-X reset cannot purge
     # |2>, so it clears less aging than the honest multilevel reset.
     one("A6", _calib_variant(CALIB_NA, p_leak=0.0, heating_eta=1e-3), "heating_eta", 1e-3,
@@ -282,7 +282,7 @@ def main():
     ap.add_argument("--calib", default=CALIB_EAGLE)
     ap.add_argument("--calibs", default="",
                     help="comma-separated calib list for the main table (gate assertion 2 "
-                         "wants A1-A8 on all 3 backends); overrides --calib for mode=main")
+                         "wants A1-A5 on all 3 backends); overrides --calib for mode=main")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(__file__), os.pardir,
                                                   os.pardir, "results",
                                                   "suite_a_main_table.csv"))

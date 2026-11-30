@@ -1,9 +1,9 @@
 bench_id,knob,value,reset,decision,rmse_unbounded,rmse_purl,migrate_gain
-A6,p_leak,0.0,multilevel,NONE,0.15366,0.15366,0.0
-A6,p_leak,0.0001,multilevel,NONE,0.15302,0.15302,0.0
-A6,p_leak,0.001,multilevel,NONE,0.18162,0.18162,0.0
-A6,p_leak,0.005,multilevel,NONE,0.27243,0.27243,0.0
-A6,heating_eta,0.0,multilevel,NONE,0.15254,0.15254,0.0
-A6,heating_eta,0.0001,multilevel,NONE,0.19961,0.19961,0.0
-A6,heating_eta,0.001,multilevel,migrate,0.31113,0.29273,0.01841
-A6,heating_eta,0.001,binary,migrate,0.3055,0.30339,0.00211
+heating_micro,p_leak,0.0,multilevel,NONE,0.15366,0.15366,0.0
+heating_micro,p_leak,0.0001,multilevel,NONE,0.15302,0.15302,0.0
+heating_micro,p_leak,0.001,multilevel,NONE,0.18162,0.18162,0.0
+heating_micro,p_leak,0.005,multilevel,NONE,0.27243,0.27243,0.0
+heating_micro,heating_eta,0.0,multilevel,NONE,0.15254,0.15254,0.0
+heating_micro,heating_eta,0.0001,multilevel,NONE,0.19961,0.19961,0.0
+heating_micro,heating_eta,0.001,multilevel,migrate,0.31113,0.29273,0.01841
+heating_micro,heating_eta,0.001,binary,migrate,0.3055,0.30339,0.00211

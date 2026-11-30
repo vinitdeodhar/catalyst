@@ -23,10 +23,9 @@ PREAMBLE = """# PURL-EVAL-V2 Results
 
 ## Suites run
 
-**Suite A** (small-scale exact-physics, 4-12 qubits), benchmarks A1-A9:
-A1 rus_ps_entangle, A2 ipe_hamiltonian, A3 rodeo_eigen_scan, A4 ipe_project_sup,
-A5 bell_repeater_s1, A6 qwalk_hit, A7 rus_thin_tail, A8 restart_ghz,
-A9 rus_static_cap.
+**Suite A** (small-scale exact-physics, 4-12 qubits), benchmarks A1-A5:
+A1 rus_ps_entangle, A2 ipe_hamiltonian, A3 rodeo_eigen_scan, A4 bell_repeater_s1,
+A5 rus_thin_tail.
 Arms: Unbounded, Purl.
 
 **Suite B** (large-scale compiler + Clifford-twin, 64-512 qubits), families B1-B5 at
@@ -42,8 +41,10 @@ trajectory simulator (Suite A, exact) and the stim Clifford-twin executor (Suite
 
 - Suite A main_table: ibm_eagle_r3_127q, ibm_heron_r3_156q, neutral_atom_256q (all three)
 - Suite A noise_scaling / period_sweep: ibm_heron_r3_156q
-- Suite A leakage_heating_ablation: neutral_atom_256q (A6 qwalk; memoryless p_leak sweep
-  stays NONE, reset-clearable heating_eta sweep fires migrate, binary-reset ablation)
+- Suite A leakage_heating_ablation: neutral_atom_256q (heating_micro, the standalone RQ2
+  Figure-4c crossover microbenchmark -- a 6-CNOT-per-trip non-Clifford walk, not a Suite-A
+  A* benchmark; memoryless p_leak sweep stays NONE, reset-clearable heating_eta sweep fires
+  migrate, binary-reset ablation)
 - Suite B compiler_scalability: ibm_heavy_hex_512q, neutral_atom_512q, ibm_eagle_r3_127q
 - Suite B spectator_adaptation / large_fidelity_depth: ibm_heron_r3_156q Clifford twin
   (heron_twin)
