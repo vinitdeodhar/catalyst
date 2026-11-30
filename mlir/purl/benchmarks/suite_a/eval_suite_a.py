@@ -222,8 +222,14 @@ def leakage_heating_ablation(args):
             return ((m - ideal) ** 2 + s ** 2) ** 0.5
 
         r_unb = arm(False)
-        r_purl = arm(True)
-        gain = r_unb - r_purl
+        # A NONE decision leaves the program IDENTICAL to Unbounded (no renewal), so the
+        # purl arm is the unbounded arm by construction -- report gain = 0 rather than the
+        # artifact noise of two independent sampling runs of the same circuit.
+        if dec["mode"] == "NONE":
+            r_purl, gain = r_unb, 0.0
+        else:
+            r_purl = arm(True)
+            gain = r_unb - r_purl
         rows.append(dict(bench_id=bid, knob=label, value=val, reset=reset,
                          decision=dec["mode"],
                          rmse_unbounded=round(r_unb, 5), rmse_purl=round(r_purl, 5),
@@ -239,7 +245,9 @@ def leakage_heating_ablation(args):
         one("A7", _calib_variant(heron, p_leak=pl), "p_leak", pl)
     # isolate heating: zero the base p_leak so ONLY heating_eta drives leakage, hence
     # heating=0 -> no leakage at all -> migrate gain 0 and Purl selects NONE.
-    for he in [0.0, 1e-4, 3e-4, 6e-4, 1e-3]:
+    # A6 is a fat-tailed walk (expensive at scale), so sweep a few representative heating
+    # points: 0 and 1e-4 select NONE (no/low clearable heating), 1e-3 fires migrate.
+    for he in [0.0, 1e-4, 1e-3]:
         one("A6", _calib_variant(CALIB_NA, p_leak=0.0, heating_eta=he), "heating_eta", he)
     # binary-reset ablation (spec §1.3): on the leakage-dominant A7 calib, the naive
     # measure+conditional-X reset cannot purge |2>, so the renewal clears far less
