@@ -1,5 +1,5 @@
 """
-benchmarks/suite_b/suite_b.py -- Suite B parametric families (spec §4.2), B1-B6 x
+benchmarks/suite_b/suite_b.py -- Suite B parametric families (spec §4.2), B1-B5 x
 N in {64,128,256,512}, emitted as exact non-Clifford Quantum-dialect MLIR for the
 Track B-Compile scalability track (run `--purl` + `--purl-lower-renew` and scrape the
 per-phase timing + decisions). Direct MLIR generation (not @qjit) keeps the 64-512
@@ -159,7 +159,7 @@ def B1(n):
     return _wrap(f"B1_N{n}", n, body, cur, 0)
 
 
-def B6(n):
+def B5(n):
     """heterogeneous_mix: N/8 loops, 25% each refresh / migrate / restart / capped.
     Whole-program audit: the pass must decide each independently with zero false
     positives (refresh fires, migrate fires where a partner exists, restart/capped
@@ -183,7 +183,7 @@ def B6(n):
         else:
             l, cur = _capped_loop(cur, base, base + 1, 6, 100 * i + 1)
             body += l
-    return _wrap(f"B6_N{n}", n, body, cur, 0)
+    return _wrap(f"B5_N{n}", n, body, cur, 0)
 
 
 def _bell_prep(reg_ssa, a_slot, b_slot, v):
@@ -222,18 +222,7 @@ def B4(n):
     return _wrap(f"B4_N{n}", n, body, cur, 0)
 
 
-def B5(n):
-    """encoded_412_patch_grid: N/8 unknown-state (non-Clifford) migrate loops + logical
-    spectators. Large-scale transmon migrate + |2> leakage suppression."""
-    k = max(1, n // 8)
-    body, cur = "", "%reg"
-    for i in range(k):
-        loop, cur = _migrate_loop(cur, 4 * i, 4 * i + 1, 100 * i + 1)
-        body += loop
-    return _wrap(f"B5_N{n}", n, body, cur, 0)
-
-
-FAMILIES = {"B1": B1, "B2": B2, "B3": B3, "B4": B4, "B5": B5, "B6": B6}
+FAMILIES = {"B1": B1, "B2": B2, "B3": B3, "B4": B4, "B5": B5}
 WIDTHS = [64, 128, 256, 512]
 
 

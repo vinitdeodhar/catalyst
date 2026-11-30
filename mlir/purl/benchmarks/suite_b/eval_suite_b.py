@@ -1,7 +1,7 @@
 """
 eval_suite_b.py -- Suite B Track B-Compile scalability harness (spec §4.3).
 
-Generates the B1-B6 families at N in {64,128,256,512}, runs `--purl` (+ optional
+Generates the B1-B5 families at N in {64,128,256,512}, runs `--purl` (+ optional
 --global-tableau baseline) over each exact non-Clifford MLIR module, and scrapes the
 per-phase pass timing + decision breakdown into suite_b_compiler_scalability.csv.
 Pure compiler measurement (no execution) -- fast even at N=512.
@@ -56,7 +56,7 @@ DEFAULT_CALIBS = ",".join(os.path.join(CALDIR, c) for c in (
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--widths", default="64,128,256,512")
-    ap.add_argument("--families", default="B1,B2,B3,B4,B5,B6")
+    ap.add_argument("--families", default="B1,B2,B3,B4,B5")
     ap.add_argument("--calib", default=None, help="single calib (overrides --calibs)")
     ap.add_argument("--calibs", default=DEFAULT_CALIBS,
                     help="comma-separated calib list swept into one CSV")
@@ -74,12 +74,11 @@ def main():
             path = os.path.join(gen, f"{fam}_N{n}.mlir")
             with open(path, "w") as fh:
                 fh.write(suite_b.FAMILIES[fam](n))
-            # B5 is the error-DETECTED [4,1,2] patch grid: its carry is an encoded
-            # logical wire, so a migrate swap clears per-gate leakage (spec F2.4) and
-            # migrate becomes profitable where an unencoded carry would decline.
-            enc = (fam == "B5")
-            slice_r = run_pass(path, calib, global_tableau=False, encoded=enc)
-            glob_r = run_pass(path, calib, global_tableau=True, encoded=enc)
+            # No encoded families (the [4,1,2] patch grid was pruned); migrate fires on the
+            # unencoded carriers via reset-clearable carrier aging on the neutral-atom
+            # heating backend (B4 repeater spine + B5 heterogeneous mix).
+            slice_r = run_pass(path, calib, global_tableau=False)
+            glob_r = run_pass(path, calib, global_tableau=True)
             row = dict(family_id=fam, N=n,
                        backend=os.path.splitext(os.path.basename(calib))[0],
                        num_loops=slice_r["num_loops"],

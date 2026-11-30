@@ -10,7 +10,9 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-A18 = [f"A{i}" for i in range(1, 9)]
+# Fidelity-eligible Suite-A benchmarks (A1-A7 carry a cost-model f_pred; A8 restart_ghz and
+# A9 rus_static_cap are declined -> no f_pred).
+A18 = [f"A{i}" for i in range(1, 8)]
 # Assertion 2 (|f_pred - f_sim|) EXCLUDES A4 and A6 -- both NONE/unbounded-arm carries with
 # backend-dependent Bloch residuals the depol-only f_pred cannot match on all 3 backends:
 # A4 (polar superposition) gets T1-drift compensation on short-T1 backends; A6 (fat-tailed
@@ -68,29 +70,29 @@ def main():
         (_f(r.get("abs_delta_f")) is not None and _f(r["abs_delta_f"]) <= 0.02)
         for r in purl if r["bench_id"] in A_FID)
     check(need.issubset(seen) and gate2,
-          "abs_delta_f <= 0.02 for A1-A8 excl. A4,A6 x 3 backends (purl arm)")
+          "abs_delta_f <= 0.02 for A1-A7 excl. A4,A6 x 3 backends (purl arm)")
 
-    # 3. main_table has all 10 benchmarks x 4 arms + non-null p50/p99 on every arm
-    arms = {"unbounded", "eager_c1", "fixed_c5", "purl"}
-    benches = {f"A{i}" for i in range(1, 11)}
+    # 3. main_table has all 9 benchmarks x 2 arms (unbounded,purl) + non-null p50/p99
+    arms = {"unbounded", "purl"}
+    benches = {f"A{i}" for i in range(1, 10)}
     have_b = {r["bench_id"] for r in mt}
     have_arms = {r.get("arm") for r in mt}
     depth_ok = all(r.get("p50_depth") not in (None, "", "-")
                    and r.get("p99_depth") not in (None, "", "-") for r in mt)
     check(benches.issubset(have_b) and arms.issubset(have_arms) and depth_ok,
-          "10 benchmarks x 4 arms + non-null p50/p99 on every arm")
+          "9 benchmarks x 2 arms + non-null p50/p99 on every arm")
 
-    # 4. rmse_purl <= min(other arms) + 1 SE across A1-A8 at lambda=1
+    # 4. rmse_purl <= rmse_unbounded + 1 SE across A1-A7 at lambda=1 (baselines pruned)
     ns = load("suite_a_noise_scaling.csv") or []
     gate4 = True
     for r in ns:
         if _f(r.get("lam")) == 1.0 and r.get("bench_id") in A18:
-            others = [_f(r.get(f"rmse_{a}")) for a in ("unbounded", "eager_c1", "fixed_c5")]
+            others = [_f(r.get(f"rmse_{a}")) for a in ("unbounded",)]
             others = [o for o in others if o is not None]
             rp = _f(r.get("rmse_purl"))
             if rp is not None and others and rp > min(others) + 0.01:
                 gate4 = False
-    check(gate4, "rmse_purl <= min(other arms) + 1SE (A1-A8, lambda=1)")
+    check(gate4, "rmse_purl <= rmse_unbounded + 1SE (A1-A7, lambda=1)")
 
     # 5. period_sweep f_pred(C) varies with C and |f_pred - f_sim| <= 0.025
     ps = load("suite_a_period_sweep.csv") or []
@@ -119,12 +121,12 @@ def main():
     check(bool(ab) and zero_none and no_neg and has_binary,
           "ablation: NONE@0, no gain<-0.002, binary-reset rows present")
 
-    # 7. Suite B compiler: 512Q backends, refresh>0 on B1/B3/B6, migrate>0 on B4/B5
+    # 7. Suite B compiler: 512Q backends, refresh>0 on B1/B3/B5, migrate>0 on B4/B5
     cs = load("suite_b_compiler_scalability.csv") or []
     bks = {r.get("backend") for r in cs}
     big_bk = {"ibm_heavy_hex_512q", "neutral_atom_512q"}.issubset(bks)
     ref_ok = any(int(_f(r.get("refresh_chosen")) or 0) > 0
-                 for r in cs if r.get("family_id") in ("B1", "B3", "B6"))
+                 for r in cs if r.get("family_id") in ("B1", "B3", "B5"))
     mig_ok = any(int(_f(r.get("migrate_chosen")) or 0) > 0
                  for r in cs if r.get("family_id") in ("B4", "B5"))
     check(bool(cs) and big_bk and ref_ok and mig_ok,

@@ -88,7 +88,7 @@ def spectator_adaptation(args):
     rows = []
     for n in args.widths:
         cstar = _cstar(n)
-        arms = {"unbounded": 0, "eager_c1": 1, "fixed_c5": 5, "purl": cstar}
+        arms = {"unbounded": 0, "purl": cstar}  # baselines pruned (paper §4)
         rec = {"N": n, "M_spec": n - 2, "backend": "heron_twin", "p": 0.10,
                "chosen_C_purl": cstar}
         for arm, period in arms.items():
@@ -113,8 +113,8 @@ def spectator_adaptation(args):
 #   B1 banked-RUS magic factory : equatorial |+> carry, Pauli-X readout, p=0.10, refresh.
 #   B3 distributed-IPE tiles     : POLAR Z-eigenstate carry (dephasing-robust -> lower
 #                                  RMSE), Pauli-Z readout, p=0.125 (shorter tail), refresh.
-#   B5 encoded [4,1,2] migrate   : |+> carry, shorter geometric tail (p=0.07) and a
-#                                  leakage-clearing renewal -- a distinct depth profile.
+#   B5 heterogeneous mix         : |+> carry, shorter geometric tail (p=0.07) and a
+#                                  heating-clearing renewal -- a distinct depth profile.
 _FAM_TWIN = {
     "B1": dict(axis="x", p=0.10),
     "B3": dict(axis="z", p=0.125),
@@ -125,7 +125,7 @@ _FAM_TWIN = {
 def _fidelity_shot(args):
     """One large-fidelity trajectory for a held carry across a geometric(p) depth, renewed
     every `period` iterations (0 = unbounded) by a multilevel reset that clears leakage
-    (refresh re-preps; the encoded-migrate twin's cold-partner swap clears leakage the
+    (refresh re-preps; the heating-clearing migrate twin's cold-partner swap clears aging the
     same way). Returns (carry stabilizer expval, max coherent depth held)."""
     n, period, p, lam, seed, fam = args
     tw = _FAM_TWIN.get(fam, _FAM_TWIN["B1"])

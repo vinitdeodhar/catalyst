@@ -1,6 +1,6 @@
 """
 benchmarks/suite_a/suite_a.py -- Suite A (spec PURL-EVAL-V2 §3.2): the 10 small-scale
-exact-physics benchmarks A1-A10, each a Catalyst @qjit program compiled through BOTH
+exact-physics benchmarks A1-A9, each a Catalyst @qjit program compiled through BOTH
 Purl passes and executed on the noisy qutrit QSimDevice.
 
 Each builder returns (qjit_callable, ideal_value, meta) where meta records the spec's
@@ -243,41 +243,10 @@ def A6(lam=1.0, seed=0, shots=1500, p=0.08, calib=CALIB_EAGLE, keep=False, purl_
     return _build(f, math.cos(0.4), seed, keep, purl_on, calib, p, meta)
 
 
-# ---- A7 lcu_encoded_412: unknown non-Clifford carry (transmon migrate showcase) ------
-# S1=F, S2=False -> migrate. Single-carry stand-in for the [4,1,2] patch.
-# The held non-Clifford carry heralds on its own coupling ancilla (a bare Hadamard), so
-# the loop terminates at rate ~0.5 (mean depth ~2) -- p is declared to MATCH that actual
-# rate so f_pred's Fu uses the right depth (a lower p would model a far longer run than the
-# circuit executes). Migrate still fires where the clean partner edge / encoding pays off.
-def A7(lam=1.0, seed=0, shots=1500, p=0.5, calib=CALIB_EAGLE, keep=False, purl_on=True):
-    dev = _dev(4, lam, shots, 0, calib)
-    th = _theta(p)
-
-    @qml.qnode(dev, mcm_method="one-shot")
-    def f():
-        qml.RY(0.3, wires=0); qml.T(0)                 # unknown non-Clifford data
-
-        @while_loop(lambda c, k: c)
-        def loop(c, k):
-            qml.Hadamard(1)
-            qml.CNOT(wires=[1, 0]); qml.T(0); qml.CNOT(wires=[1, 0])  # data TARGET (non-Clifford)
-            m = measure(1, reset=True)                 # heralds on the coupling ancilla (~0.5)
-            return m, k + 1
-
-        _, k = loop(True, 0)
-        return qml.expval(qml.PauliZ(0)), k
-
-    # encoded [4,1,2] patch stand-in: a migrate swap clears its per-gate leakage (F2.4),
-    # so migrate pays off on transmon calibs even with heating_eta=0.
-    meta = dict(loop_kind="carry", s1=True, s2="false", decision="migrate|none",
-                encoded=True)
-    return _build(f, math.cos(0.3), seed, keep, purl_on, calib, p, meta)
-
-
-# ---- A8 rus_thin_tail: sound refresh, but very short tail -> NOT profitable -----------
+# ---- A7 rus_thin_tail: sound refresh, but very short tail -> NOT profitable -----------
 # S1=T, S2=clifford, but decision=NONE (cost-model restraint). p is high (mean ~1.2
 # trips) so bounding coherent depth buys nothing the reset/prep cost doesn't erase.
-def A8(lam=1.0, seed=0, shots=1500, p=0.85, calib=CALIB_EAGLE, keep=False, purl_on=True):
+def A7(lam=1.0, seed=0, shots=1500, p=0.85, calib=CALIB_EAGLE, keep=False, purl_on=True):
     dev = _dev(4, lam, shots, 0, calib)
     th = _theta(p)
 
@@ -298,11 +267,11 @@ def A8(lam=1.0, seed=0, shots=1500, p=0.85, calib=CALIB_EAGLE, keep=False, purl_
     return _build(f, 0.5, seed, keep, purl_on, calib, p, meta)
 
 
-# ---- A9 restart_ghz: restart-type loop (the only wire is measured+reset each iter) ----
+# ---- A8 restart_ghz: restart-type loop (the only wire is measured+reset each iter) ----
 # No held carry -> loop_kind = restart -> declined. Observe the restarted coin (reset
 # to |0> at loop exit, <Z> = +1), so there is no untouched spectator to classify as
 # carry.
-def A9(lam=1.0, seed=0, shots=1500, p=0.125, calib=CALIB_EAGLE, keep=False, purl_on=True):
+def A8(lam=1.0, seed=0, shots=1500, p=0.125, calib=CALIB_EAGLE, keep=False, purl_on=True):
     dev = _dev(1, lam, shots, 0, calib)
 
     @qml.qnode(dev, mcm_method="one-shot")
@@ -320,9 +289,9 @@ def A9(lam=1.0, seed=0, shots=1500, p=0.125, calib=CALIB_EAGLE, keep=False, purl
     return _build(f, 1.0, seed, keep, purl_on, calib, p, meta)
 
 
-# ---- A10 rus_static_cap: counter-capped RUS (counter < N) -> static_bounded declined --
-def A10(lam=1.0, seed=0, shots=1500, p=0.5, calib=CALIB_EAGLE, cap=6, keep=False,
-        purl_on=True):
+# ---- A9 rus_static_cap: counter-capped RUS (counter < N) -> static_bounded declined --
+def A9(lam=1.0, seed=0, shots=1500, p=0.5, calib=CALIB_EAGLE, cap=6, keep=False,
+       purl_on=True):
     dev = _dev(4, lam, shots, 0, calib)
     th = _theta(p)
 
@@ -344,4 +313,4 @@ def A10(lam=1.0, seed=0, shots=1500, p=0.5, calib=CALIB_EAGLE, cap=6, keep=False
 
 
 SUITE_A = {"A1": A1, "A2": A2, "A3": A3, "A4": A4, "A5": A5,
-           "A6": A6, "A7": A7, "A8": A8, "A9": A9, "A10": A10}
+           "A6": A6, "A7": A7, "A8": A8, "A9": A9}

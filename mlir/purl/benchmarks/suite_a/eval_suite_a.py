@@ -34,8 +34,9 @@ sys.path.insert(0, os.path.dirname(__file__))
 import suite_a  # noqa: E402
 from suite_a import SUITE_A, CALIB_EAGLE  # noqa: E402
 
-ARMS = [("unbounded", False, 0), ("eager_c1", True, 1),
-        ("fixed_c5", True, 5), ("purl", True, 0)]
+# Default comparison arms (paper §4): only the Unbounded baseline (--purl disabled) and
+# Purl (cost-model selected). The eager_c1 / fixed_c5 fixed-period baselines are pruned.
+ARMS = [("unbounded", False, 0), ("purl", True, 0)]
 
 
 def _probe(builder, calib):
@@ -200,24 +201,24 @@ def _calib_variant(base, p_leak=None, heating_eta=None):
 
 
 def leakage_heating_ablation(args):
-    """suite_a_leakage_heating_ablation.csv (spec §3.4.3): decoupled-physics ablation.
-    Sweep p_leak (A7 migrate) and heating_eta (A6 migrate), holding lambda=1, and verify
-    that at p_leak=0 / heating_eta=0 migrate yields <= 0 gain over Unbounded and Purl
-    selects NONE (the honest-physics claim: renewal only pays when there is leakage/
-    heating to clear)."""
+    """suite_a_leakage_heating_ablation.csv (spec §3.4.3): decoupled-physics ablation on A6.
+    Sweep memoryless p_leak (never cleared -> NONE) and reset-clearable heating_eta (fires
+    migrate), holding lambda=1, and verify that at p_leak=0 / heating_eta=0 Purl selects
+    NONE with gain 0 (the honest-physics claim: renewal only pays when there is clearable
+    carrier aging to clear)."""
     from suite_a import CALIB_NA
-    heron = os.path.join(os.path.dirname(CALIB_NA), "ibm_heron_r3_156q.json")
     rows = []
 
-    def one(bid, calib, label, val, reset="multilevel"):
+    def one(bid, calib, label, val, reset="multilevel", shots=None):
         builder = SUITE_A[bid]
+        shots = shots or args.shots
         dec = _probe(builder, calib)
 
         def arm(on):
             suite_a.ARM_C = 0
             suite_a.BINARY_RESET = (reset == "binary")
             b = lambda **kw: builder(purl_on=on, **kw)
-            m, s, ideal, _ = _run(b, 1.0, args.shots, args.seeds, calib)
+            m, s, ideal, _ = _run(b, 1.0, shots, args.seeds, calib)
             suite_a.BINARY_RESET = False
             return ((m - ideal) ** 2 + s ** 2) ** 0.5
 
@@ -241,19 +242,26 @@ def leakage_heating_ablation(args):
         print(f"{bid} {label}={val:<7} reset={reset:9} decision={dec['mode']:7} "
               f"rmse unb/purl={r_unb:.4f}/{r_purl:.4f} gain={gain:+.4f}{flag}")
 
-    for pl in [0.0, 1e-4, 5e-4, 1e-3, 3e-3, 5e-3]:
-        one("A7", _calib_variant(heron, p_leak=pl), "p_leak", pl)
-    # isolate heating: zero the base p_leak so ONLY heating_eta drives leakage, hence
-    # heating=0 -> no leakage at all -> migrate gain 0 and Purl selects NONE.
-    # A6 is a fat-tailed walk (expensive at scale), so sweep a few representative heating
-    # points: 0 and 1e-4 select NONE (no/low clearable heating), 1e-3 fires migrate.
+    # The ablation runs on A6 (qwalk, migrate|none) -- the [4,1,2] encoded benchmark that
+    # cleared BASE leakage was pruned, so there is no benchmark for which a migrate swap
+    # clears memoryless leakage. A6 is a fat-tailed walk (expensive at scale) and its rows
+    # don't need the tight -0.002 precision (NONE -> gain 0; migrate -> clearly positive),
+    # so sweep at a lower shot count.
+    #
+    # Memoryless base leakage (p_leak) is NOT cleared by a migrate swap on an unencoded
+    # carrier (spec F2.4), so Purl stays NONE across the p_leak sweep -- no false migrate.
+    for pl in [0.0, 1e-4, 1e-3, 5e-3]:
+        one("A6", _calib_variant(CALIB_NA, p_leak=pl, heating_eta=0.0), "p_leak", pl,
+            shots=150)
+    # Reset-clearable carrier aging (heating_eta) DOES make migrate profitable as it grows
+    # (p_leak zeroed so ONLY heating drives leakage; heating=0 -> NONE).
     for he in [0.0, 1e-4, 1e-3]:
-        one("A6", _calib_variant(CALIB_NA, p_leak=0.0, heating_eta=he), "heating_eta", he)
-    # binary-reset ablation (spec §1.3): on the leakage-dominant A7 calib, the naive
-    # measure+conditional-X reset cannot purge |2>, so the renewal clears far less
-    # leakage than the honest multilevel reset -> smaller (or negative) migrate gain.
-    for pl in [1e-3, 5e-3]:
-        one("A7", _calib_variant(heron, p_leak=pl), "p_leak", pl, reset="binary")
+        one("A6", _calib_variant(CALIB_NA, p_leak=0.0, heating_eta=he), "heating_eta", he,
+            shots=150)
+    # binary-reset ablation (spec §1.3): the naive measure+conditional-X reset cannot purge
+    # |2>, so it clears less aging than the honest multilevel reset.
+    one("A6", _calib_variant(CALIB_NA, p_leak=0.0, heating_eta=1e-3), "heating_eta", 1e-3,
+        reset="binary", shots=150)
 
     out = os.path.join(os.path.dirname(args.out), "suite_a_leakage_heating_ablation.csv")
     with open(out, "w", newline="") as fh:

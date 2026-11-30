@@ -45,6 +45,6 @@ first-passage, S2=false → migrate/NONE) and the other assertions are unaffecte
 ## Context
 
 Related fixes (all committed) that this doc assumes: stochastic mid-circuit measurements
-(persistent-PRNG `QSimQubit`), per-benchmark herald-rate alignment (A4/A7), the A6 walk
+(persistent-PRNG `QSimQubit`), per-benchmark herald-rate alignment (A4), the A6 walk
 first-passage PGF, and the idle-T1 term for held mixed/entangled carries (A5). See the
 commit history and the session memory for details.
