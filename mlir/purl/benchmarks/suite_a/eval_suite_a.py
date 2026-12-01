@@ -260,8 +260,8 @@ def leakage_heating_ablation(args):
             "heating_eta", he, shots=150)
     # binary-reset ablation (spec §1.3): the naive measure+conditional-X reset cannot purge
     # |2>, so it clears less aging than the honest multilevel reset.
-    one("A6", _calib_variant(CALIB_NA, p_leak=0.0, heating_eta=1e-3), "heating_eta", 1e-3,
-        reset="binary", shots=150)
+    one(heating_micro, _calib_variant(CALIB_NA, p_leak=0.0, heating_eta=1e-3),
+        "heating_eta", 1e-3, reset="binary", shots=150)
 
     out = os.path.join(os.path.dirname(args.out), "suite_a_leakage_heating_ablation.csv")
     with open(out, "w", newline="") as fh:
