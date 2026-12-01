@@ -19,9 +19,10 @@
 #   - the Catalyst frontend + qsim runtime device (make frontend / make runtime)
 #   - pip install -r requirements.txt   (stim, numpy; PennyLane+Catalyst from the tree)
 set -euo pipefail
-cd "$(dirname "$0")"                 # mlir/purl
-export PYTHONPATH=.
-export PYTHONWARNINGS=ignore         # silence PennyLane/Catalyst deprecation noise
+HERE="$(cd "$(dirname "$0")" && pwd)"   # ABSOLUTE mlir/purl -- the Suite A probe chdir's
+cd "$HERE"                              # to a tmpdir, so calib paths MUST be absolute.
+export PYTHONPATH="$HERE"
+export PYTHONWARNINGS=ignore            # silence PennyLane/Catalyst deprecation noise
 
 MODE="${1:-validation}"
 case "$MODE" in
@@ -36,12 +37,12 @@ case "$MODE" in
   *) echo "usage: $0 [validation|fast]"; exit 2 ;;
 esac
 
-CAL=calibrations
-EAGLE=$CAL/ibm_eagle_r3_127q.json
-HERON=$CAL/ibm_heron_r3_156q.json
-NA=$CAL/neutral_atom_256q.json
+CAL="$HERE/calibrations"
+EAGLE="$CAL/ibm_eagle_r3_127q.json"
+HERON="$CAL/ibm_heron_r3_156q.json"
+NA="$CAL/neutral_atom_256q.json"
 
-QO=../build/bin/quantum-opt
+QO="$HERE/../build/bin/quantum-opt"
 if [ ! -x "$QO" ]; then
   echo "ERROR: $QO not found. Build the compiler first:  (cd .. && make dialects)" >&2
   exit 1
